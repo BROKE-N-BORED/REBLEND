@@ -29,6 +29,7 @@ from light_engine import meshfile  # noqa: E402
 from light_engine import meshio  # noqa: E402
 from light_engine import meshio_glb  # noqa: E402
 from light_engine import meshio_obj  # noqa: E402
+from light_engine import packs as packs_mod  # noqa: E402
 from light_engine import particles as particles_mod  # noqa: E402
 from light_engine import scene as scene_mod  # noqa: E402
 from light_engine import shaders  # noqa: E402
@@ -14012,17 +14013,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-pkl", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-tx", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-pkl-RELEASE.zip",
+            "name": "REBLEND-v0.2-tx-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-pkl-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-tx-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14036,7 +14037,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-pkl", with_sha=True):
+    def _release(self, tag="v0.2-tx", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14064,13 +14065,13 @@ class UpdaterTests(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as archive:
             archive.writestr("main.py", replace_main)
             archive.writestr("light_engine/__init__.py",
-                             "__version__ = \"0.2-r2\"\n")
+                             "__version__ = \"0.2-pkl\"\n")
             archive.writestr("newfile.txt", "new\n")
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-pkl"):
+    def _stage(self, tmp, app=None, tag="v0.2-tx"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14094,27 +14095,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-r2, so the updater
+        # Pinned: this tree ships as v0.2-pkl, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-r2")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-pkl")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-r2")
+        payload = _release_payload(tag="v0.2-pkl")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-r2")
+        self.assertEqual(result["latest"], "v0.2-pkl")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-pkl")).encode()}))
+                    _release_payload(tag="v0.2-tx")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-pkl")
+        self.assertEqual(result["latest"], "v0.2-tx")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14183,10 +14184,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-pkl", "assets": [
+        payload = {"tag_name": "v0.2-tx", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-pkl-RELEASE.zip",
+            {"name": "REBLEND-v0.2-tx-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14265,7 +14266,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-pkl")
+            self.assertEqual(pending["tag"], "v0.2-tx")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14275,7 +14276,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-pkl",
+            release = {"tag": "v0.2-tx",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14297,7 +14298,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-pkl",
+            release = {"tag": "v0.2-tx",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14313,7 +14314,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-pkl",
+            release = {"tag": "v0.2-tx",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14331,7 +14332,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-pkl",
+            release = {"tag": "v0.2-tx",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14351,12 +14352,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-pkl")
+            self.assertEqual(result["tag"], "v0.2-tx")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-pkl",
+            self.assertIn("v0.2-tx",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14399,7 +14400,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-pkl", "sha256": digest,
+                {"tag": "v0.2-tx", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14418,7 +14419,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-pkl", "sha256": digest,
+                {"tag": "v0.2-tx", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14443,7 +14444,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-pkl", "sha256": digest,
+                {"tag": "v0.2-tx", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14469,7 +14470,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-pkl"}))
+                json.dumps({"tag": "v0.2-tx"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14583,7 +14584,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-pkl", with_sha=True):
+    def _release(self, tag="v0.2-tx", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14633,15 +14634,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-r2",
-                    "release": self._release(tag="v0.2-r2")}
+            return {"state": "current", "latest": "v0.2-pkl",
+                    "release": self._release(tag="v0.2-pkl")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-r2", self._infos[0][1])
+        self.assertIn("v0.2-pkl", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14661,8 +14662,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-r2",
-                    "release": self._release(tag="v0.2-r2")}
+            return {"state": "current", "latest": "v0.2-pkl",
+                    "release": self._release(tag="v0.2-pkl")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14691,14 +14692,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-pkl",
+            return {"state": "newer", "latest": "v0.2-tx",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-pkl", self._questions[0][1])
+        self.assertIn("v0.2-tx", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14709,7 +14710,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-pkl",
+            return {"state": "newer", "latest": "v0.2-tx",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14817,7 +14818,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-pkl")
+            self.assertEqual(pending["tag"], "v0.2-tx")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14829,7 +14830,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-r2",
+            return {"state": "current", "latest": "v0.2-pkl",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -15329,6 +15330,466 @@ class QtWheelTests(unittest.TestCase):
         vp = window._viewport
         QtTest.QTest.keyClick(vp, QtCore.Qt.Key_E)
         self.assertEqual(vp.gizmo_mode, "rotate")
+        window.close()
+
+
+def _surprise_manifest(**overrides):
+    """The §5.1 example manifest (the suite's Surprise pack),
+    with test overrides."""
+    manifest = {
+        "id": "surprise",
+        "name": "Surprise",
+        "version": "1.0.0",
+        "reblend": ">=0.2",
+        "entry": "addon.py",
+        "description": "One button that restyles the selected "
+                       "object.",
+        "author": "Test",
+        "contributions": {
+            "wheel": [
+                {"page": "Style", "slot": "bottom-row",
+                 "label": "Surprise",
+                 "action": "surprise.randomize"},
+                {"page": "material", "label": "Glow it",
+                 "action": "surprise.glow"},
+            ],
+            "menu": [{"label": "Surprise me",
+                      "action": "surprise.randomize"}],
+            "inspector": [{"label": "Surprise"}],
+            "brushes": [{"name": "Surprise brush"}],
+            "materials": [{"style": "surprise_glow"}],
+            "simulations": [{"name": "surprise drift"}],
+        },
+    }
+    manifest.update(overrides)
+    return manifest
+
+
+_SURPRISE_ENTRY = '''
+import pick
+
+
+def register(api):
+    def surprise():
+        selected = api.scene.selected_id()
+        if selected:
+            api.materials.apply_style(selected, pick.STYLE)
+
+    api.materials.register_family("surprise", "Surprise")
+    api.materials.register_style(
+        "surprise_glow", display="Surprise glow",
+        family="surprise", base_color="#ffd24a",
+        params={"glow": 0.5})
+    api.wheel.add_bottom_button("Surprise", surprise)
+    api.wheel.add_slice("material", "Glow it", "surprise.glow",
+                        surprise)
+    api.menus.add_item("Surprise me", surprise)
+    body = api.panels.add_inspector_section("Surprise")
+    from PySide6 import QtWidgets
+    body.addWidget(QtWidgets.QLabel("Surprise section body"))
+    api.brushes.register("Surprise brush", radius=12.0,
+                         strength=0.4)
+    api.simulations.add("surprise drift", lambda frame: None)
+    api.viewport.add_overlay("surprise overlay",
+                             lambda gl, proj, view: None)
+
+
+def unregister(api):
+    pass
+'''
+
+_SURPRISE_PICK = 'STYLE = "surprise_glow"\n'
+
+
+def _write_pack_folder(root, manifest, entry_source,
+                       modules=None):
+    """A pack as an installed folder under root/<id>/."""
+    folder = Path(root) / manifest["id"]
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text(
+        json.dumps(manifest), encoding="utf-8")
+    (folder / manifest["entry"]).write_text(
+        entry_source, encoding="utf-8")
+    for name, source in (modules or {}).items():
+        code_dir = folder / "code"
+        code_dir.mkdir(exist_ok=True)
+        (code_dir / name).write_text(source, encoding="utf-8")
+    return folder
+
+
+def _write_rblpack(path, manifest, entry_source, modules=None,
+                   extra_members=None):
+    """A pack as a .rblpack zip at path."""
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("manifest.json", json.dumps(manifest))
+        zf.writestr(manifest["entry"], entry_source)
+        for name, source in (modules or {}).items():
+            zf.writestr(f"code/{name}", source)
+        for name, data in (extra_members or {}).items():
+            zf.writestr(name, data)
+    return Path(path)
+
+
+class PackTests(unittest.TestCase):
+    """PKL headless: manifest validation mirrors the Dev
+    Suite's validator (§5.1), install/uninstall are file
+    operations only, and two packs may ship the same module
+    name without seeing each other."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(
+            prefix="reblend-packs-")
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _validate(self, manifest, entry_source="def register(api):\n    pass\n"):
+        folder = self.root / "case"
+        folder.mkdir(exist_ok=True)
+        (folder / "manifest.json").write_text(
+            json.dumps(manifest), encoding="utf-8")
+        if entry_source is not None:
+            (folder / manifest.get("entry", "addon.py")).write_text(
+                entry_source, encoding="utf-8")
+        return packs_mod.validate_manifest_file(
+            folder / "manifest.json")
+
+    def test_example_manifest_validates(self):
+        ok, errors = self._validate(_surprise_manifest())
+        self.assertTrue(ok, errors)
+        self.assertEqual(errors, [])
+
+    def test_missing_required_field_rejected(self):
+        manifest = _surprise_manifest()
+        del manifest["name"]
+        ok, errors = self._validate(manifest)
+        self.assertFalse(ok)
+        self.assertTrue(any("name" in e for e in errors), errors)
+
+    def test_bad_id_rejected(self):
+        ok, errors = self._validate(
+            _surprise_manifest(id="Bad ID!"))
+        self.assertFalse(ok)
+        self.assertTrue(any("id" in e for e in errors), errors)
+
+    def test_bad_version_rejected(self):
+        ok, errors = self._validate(
+            _surprise_manifest(version="1.0"))
+        self.assertFalse(ok)
+        self.assertTrue(any("version" in e for e in errors), errors)
+
+    def test_unknown_contribution_kind_rejected(self):
+        contributions = {"widgets": [{"label": "W"}]}
+        ok, errors = self._validate(
+            _surprise_manifest(contributions=contributions))
+        self.assertFalse(ok)
+        self.assertTrue(any("widgets" in e for e in errors), errors)
+
+    def test_wheel_entry_needs_label_and_action(self):
+        for entry in ({"page": "Style", "slot": "bottom-row",
+                       "action": "a.b"},
+                      {"page": "Style", "slot": "bottom-row",
+                       "label": "L"}):
+            ok, errors = self._validate(_surprise_manifest(
+                contributions={"wheel": [entry]}))
+            self.assertFalse(ok, entry)
+            self.assertTrue(
+                any("wheel" in e for e in errors), errors)
+
+    def test_permissions_network_true_rejected(self):
+        ok, errors = self._validate(_surprise_manifest(
+            permissions={"network": True, "files": "project-only"}))
+        self.assertFalse(ok)
+        self.assertTrue(any("network" in e for e in errors), errors)
+
+    def test_permissions_files_anywhere_rejected(self):
+        ok, errors = self._validate(_surprise_manifest(
+            permissions={"network": False, "files": "anywhere"}))
+        self.assertFalse(ok)
+        self.assertTrue(any("files" in e for e in errors), errors)
+
+    def test_entry_with_a_folder_rejected(self):
+        ok, errors = self._validate(
+            _surprise_manifest(entry="code/addon.py"),
+            entry_source=None)
+        self.assertFalse(ok)
+        self.assertTrue(any("entry" in e for e in errors), errors)
+
+    def test_entry_file_missing_rejected(self):
+        ok, errors = self._validate(
+            _surprise_manifest(), entry_source=None)
+        self.assertFalse(ok)
+        self.assertTrue(any("addon.py" in e for e in errors), errors)
+
+    def test_unknown_top_level_field_ignored(self):
+        ok, errors = self._validate(
+            _surprise_manifest(future_field={"x": 1}))
+        self.assertTrue(ok, errors)
+
+    def test_install_and_uninstall_are_file_ops(self):
+        store = packs_mod.PackStore(self.root / "packs")
+        source = _write_rblpack(
+            self.root / "surprise.rblpack", _surprise_manifest(),
+            _SURPRISE_ENTRY, {"pick.py": _SURPRISE_PICK})
+        record = store.install_pack(source)
+        self.assertEqual(record["id"], "surprise")
+        installed = self.root / "packs" / "surprise"
+        self.assertTrue((installed / "manifest.json").exists())
+        self.assertTrue((installed / "code" / "pick.py").exists())
+        self.assertEqual(
+            [r["id"] for r in store.list_installed()], ["surprise"])
+        # A second install of the same id is refused in plain
+        # words, and nothing is overwritten.
+        with self.assertRaises(packs_mod.PackError):
+            store.install_pack(source)
+        store.uninstall_pack("surprise")
+        self.assertFalse(installed.exists())
+        self.assertEqual(store.list_installed(), [])
+
+    def test_install_refuses_zip_slip(self):
+        store = packs_mod.PackStore(self.root / "packs")
+        source = _write_rblpack(
+            self.root / "evil.rblpack",
+            _surprise_manifest(id="evil"),
+            "def register(api):\n    pass\n", None,
+            extra_members={"../evil.py": "x = 1\n"})
+        with self.assertRaises(packs_mod.PackError):
+            store.install_pack(source)
+        self.assertFalse((self.root / "evil.py").exists())
+        self.assertEqual(store.list_installed(), [])
+
+    def test_import_isolation_two_packs_same_module(self):
+        packs_root = self.root / "packs"
+        entry = "import pick\nMARKER = pick.MARKER\n"
+        for pack_id, marker in (("pack-a", "A"), ("pack-b", "B")):
+            _write_pack_folder(
+                packs_root,
+                _surprise_manifest(id=pack_id, contributions={}),
+                entry, {"pick.py": f"MARKER = '{marker}'\n"})
+        store = packs_mod.PackStore(packs_root)
+        loaded = {}
+        for record in store.list_installed():
+            module = packs_mod.load_pack_module(record)
+            loaded[record["id"]] = module
+        self.assertEqual(loaded["pack-a"].module.MARKER, "A")
+        self.assertEqual(loaded["pack-b"].module.MARKER, "B")
+        # Neither pack's module leaks into the shared space.
+        self.assertNotIn("pick", sys.modules)
+        for module in loaded.values():
+            code_dir = str(Path(module.pack_dir) / "code")
+            self.assertNotIn(code_dir, sys.path)
+            module.cleanup()
+
+    def test_entry_syntax_error_is_plain_words(self):
+        packs_root = self.root / "packs"
+        _write_pack_folder(
+            packs_root, _surprise_manifest(id="broken",
+                                           contributions={}),
+            "def register(api)\n    pass\n")
+        store = packs_mod.PackStore(packs_root)
+        record = store.record_for("broken")
+        with self.assertRaises(packs_mod.PackLoadError) as caught:
+            packs_mod.load_pack_module(record)
+        self.assertIn("could not be read", str(caught.exception))
+
+    def test_requirement_status(self):
+        status, _msg = packs_mod.requirement_status(
+            ">=0.2", "0.2-pkl")
+        self.assertEqual(status, "ok")
+        status, message = packs_mod.requirement_status(
+            ">=9.9", "0.2-pkl")
+        self.assertEqual(status, "refused")
+        self.assertIn("9.9", message)
+        status, _msg = packs_mod.requirement_status(
+            "banana", "0.2-pkl")
+        self.assertEqual(status, "warning")
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtPackTests(unittest.TestCase):
+    """PKL Qt (C31): a pack loads at the manager's word, its
+    declared wheel button appears and acts as ONE undo step,
+    and unloading removes every trace — button, slice, menu
+    item, section, brush, simulation, overlay, style, family."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = QtWidgets.QApplication.instance()
+        if cls._app is None:
+            cls._app = QtWidgets.QApplication([])
+        from light_engine import window as window_mod
+        cls.MainWindow = window_mod.MainWindow
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(
+            prefix="reblend-qtpacks-")
+        self.packs_root = Path(self._tmp.name) / "packs"
+        self.packs_root.mkdir()
+        self._old_env = os.environ.get("REBLEND_PACKS_DIR")
+        os.environ["REBLEND_PACKS_DIR"] = str(self.packs_root)
+
+    def tearDown(self):
+        if self._old_env is None:
+            os.environ.pop("REBLEND_PACKS_DIR", None)
+        else:
+            os.environ["REBLEND_PACKS_DIR"] = self._old_env
+        self._tmp.cleanup()
+
+    def _pump(self, rounds=10):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(rounds):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(20)
+
+    def _window(self):
+        scene = scene_mod.load_scene(str(EXAMPLE))
+        window = self.MainWindow(scene=scene)
+        window.resize(1280, 800)
+        window.show()
+        self._pump()
+        window._select("mug")
+        return window
+
+    def _install_surprise(self):
+        _write_pack_folder(self.packs_root, _surprise_manifest(),
+                           _SURPRISE_ENTRY,
+                           {"pick.py": _SURPRISE_PICK})
+
+    def _loaded_window(self):
+        self._install_surprise()
+        window = self._window()
+        window._pack_manager.load_enabled_packs()
+        self.assertTrue(window._pack_manager.is_loaded("surprise"))
+        return window
+
+    def _surprise_button(self, window):
+        from PySide6 import QtWidgets
+        for button in window._wheel.findChildren(
+                QtWidgets.QPushButton):
+            if button.text() == "Surprise":
+                return button
+        return None
+
+    def _mug_style(self, window):
+        obj = scene_mod.find_object(window.scene, "mug")
+        return obj["material"].get("style", "none")
+
+    def test_button_appears_on_the_wheel(self):
+        window = self._loaded_window()
+        window._open_wheel()
+        self._pump()
+        self.assertIsNotNone(self._surprise_button(window))
+        window.close()
+
+    def test_button_action_is_one_undo_step(self):
+        window = self._loaded_window()
+        window._open_wheel()
+        self._pump()
+        before = self._mug_style(window)
+        depth = len(window._undo_stack)
+        self._surprise_button(window).click()
+        self._pump()
+        self.assertEqual(self._mug_style(window), "surprise_glow")
+        self.assertEqual(len(window._undo_stack), depth + 1)
+        window.undo()
+        self.assertEqual(self._mug_style(window), before)
+        window.close()
+
+    def test_menu_item_runs_the_action(self):
+        window = self._loaded_window()
+        actions = {a.text(): a
+                   for a in window._packs_menu.actions()}
+        self.assertIn("Surprise me", actions)
+        depth = len(window._undo_stack)
+        actions["Surprise me"].trigger()
+        self._pump()
+        self.assertEqual(self._mug_style(window), "surprise_glow")
+        self.assertEqual(len(window._undo_stack), depth + 1)
+        window.close()
+
+    def test_wheel_slice_runs_the_action(self):
+        window = self._loaded_window()
+        slices = window._wheel_slices("material")
+        keys = [s.key for s in slices]
+        self.assertIn("pack:surprise:surprise.glow", keys)
+        depth = len(window._undo_stack)
+        window._on_wheel_slice_activated(
+            "material", "pack:surprise:surprise.glow")
+        self._pump()
+        self.assertEqual(self._mug_style(window), "surprise_glow")
+        self.assertEqual(len(window._undo_stack), depth + 1)
+        window.close()
+
+    def test_unload_removes_every_trace(self):
+        window = self._loaded_window()
+        window._open_wheel()
+        self._pump()
+        manager = window._pack_manager
+        pack = manager.loaded["surprise"]
+        self.assertIn("surprise_glow", textures.STYLES)
+        self.assertEqual(manager.family_display("surprise"),
+                         "Surprise")
+        self.assertIn("surprise", manager.brushes)
+        self.assertTrue(pack.simulations)
+        self.assertEqual(len(window._viewport._overlay_callbacks), 1)
+        layout_count = window._inspector_layout.count()
+        self.assertIn("Surprise", pack.sections)
+        self.assertTrue(manager.unload_pack("surprise"))
+        self._pump()
+        self.assertIsNone(self._surprise_button(window))
+        self.assertNotIn("surprise_glow", textures.STYLES)
+        self.assertIsNone(manager.family_display("surprise"))
+        self.assertNotIn("surprise", manager.brushes)
+        self.assertEqual(window._viewport._overlay_callbacks, [])
+        self.assertEqual(window._inspector_layout.count(),
+                         layout_count - 1)
+        texts = [a.text() for a in window._packs_menu.actions()]
+        self.assertNotIn("Surprise me", texts)
+        keys = [s.key for s in window._wheel_slices("material")]
+        self.assertNotIn("pack:surprise:surprise.glow", keys)
+        window.close()
+
+    def test_crashing_register_is_reported_not_fatal(self):
+        _write_pack_folder(
+            self.packs_root,
+            _surprise_manifest(id="crasher", contributions={}),
+            "def register(api):\n"
+            "    raise RuntimeError('boom from the test pack')\n")
+        window = self._window()
+        window._pack_manager.load_enabled_packs()
+        self.assertFalse(window._pack_manager.is_loaded("crasher"))
+        error = window._pack_manager.load_errors.get("crasher", "")
+        self.assertIn("boom from the test pack", error)
+        # The window still works.
+        window._open_wheel()
+        self._pump()
+        self.assertIsNotNone(window._wheel)
+        window.close()
+
+    def test_malformed_pack_does_not_crash_the_window(self):
+        folder = self.packs_root / "junk"
+        folder.mkdir()
+        (folder / "manifest.json").write_text(
+            json.dumps({"id": "Bad ID!"}), encoding="utf-8")
+        window = self._window()
+        window._pack_manager.load_enabled_packs()
+        self.assertEqual(window._pack_manager.loaded, {})
+        window._open_wheel()
+        self._pump()
+        window.close()
+
+    def test_version_range_refused_in_plain_words(self):
+        _write_pack_folder(
+            self.packs_root,
+            _surprise_manifest(reblend=">=9.9"),
+            _SURPRISE_ENTRY, {"pick.py": _SURPRISE_PICK})
+        window = self._window()
+        window._pack_manager.load_enabled_packs()
+        self.assertFalse(window._pack_manager.is_loaded("surprise"))
+        error = window._pack_manager.load_errors.get("surprise", "")
+        self.assertIn("9.9", error)
         window.close()
 
 

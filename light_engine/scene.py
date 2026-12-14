@@ -540,6 +540,10 @@ def normalize_object(raw):
     for flag in ("cast_shadow", "receive_shadow"):
         if isinstance(raw.get(flag), bool):
             obj[flag] = raw[flag]
+    # visible is additive the same way (PKL): the pack API can
+    # hide an object; a missing key means visible, as before.
+    if isinstance(raw.get("visible"), bool):
+        obj["visible"] = raw["visible"]
     for key in ("rotation", "scale"):
         try:
             vals = [float(v) for v in raw.get(key, obj[key])]

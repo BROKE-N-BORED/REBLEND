@@ -396,6 +396,9 @@ class Viewport(QOpenGLWidget):
         # so a test can drive the tuner with a slow scene without
         # building one. Always 0 in real use.
         self._paint_delay = 0.0
+        # PKL: pack overlay draw callbacks (§5.2), each called
+        # with (gl, proj, view) after the scene and the gizmo.
+        self._overlay_callbacks = []
         # Tuner state (UI11): the current ladder level, the
         # consecutive slow/fast streaks, and the settle countdown
         # after a level change. _quality_override counts nested
@@ -1088,8 +1091,24 @@ class Viewport(QOpenGLWidget):
                 self._draw_selection(gl, proj, view)
                 if not self._gizmo_suppressed:
                     self._draw_gizmo(gl, proj, view)
+            # PKL: pack overlays draw last, over the scene, in
+            # the same pass (§5.2). Each callback guards itself;
+            # a failing overlay is reported once and removed by
+            # the pack manager, never by the draw loop.
+            for callback in list(self._overlay_callbacks):
+                callback(gl, proj, view)
         if fbo is not None:
             self._blit_to_widget(gl, fbo)
+
+    def add_overlay_callback(self, callback):
+        """PKL: register a pack overlay draw callback."""
+        if callback not in self._overlay_callbacks:
+            self._overlay_callbacks.append(callback)
+
+    def remove_overlay_callback(self, callback):
+        """PKL: drop a pack overlay draw callback."""
+        if callback in self._overlay_callbacks:
+            self._overlay_callbacks.remove(callback)
 
     # -- frame stats (UI10) + self-tuning quality (UI11) -------------
     def frame_stats(self):
@@ -1442,6 +1461,9 @@ class Viewport(QOpenGLWidget):
         for obj in self._scene["objects"]:
             if not obj.get("cast_shadow", True):
                 continue
+            # PKL: a hidden object casts no shadow either.
+            if obj.get("visible", True) is False:
+                continue
             _buf, vao, _ibo, count, indexed, _key = self._ensure_vbo(obj)
             model = self._model_matrix(obj)
             qm = QtGui.QMatrix4x4(*[v for row in model for v in row])
@@ -1625,6 +1647,11 @@ class Viewport(QOpenGLWidget):
         else:
             prog.setUniformValue("uLightSpace", QtGui.QMatrix4x4())
         for obj in self._scene["objects"]:
+            # PKL: an object a pack (or a future eye toggle) hid
+            # does not draw. The key is additive — old scenes
+            # without it draw everything, as before.
+            if obj.get("visible", True) is False:
+                continue
             _buf, vao, _ibo, count, indexed, _key = self._ensure_vbo(obj)
             mat = obj.get("material", {})
             # Hover-preview (UI12): the previewed object renders

@@ -44,7 +44,7 @@ run "A2 headless" \
   test_light_engine.MaterialParamsTests \
   test_light_engine.MaterialLayoutsTests \
   test_light_engine.MaterialWearTests \
-  test_light_engine.UpdaterTests
+  test_light_engine.UpdaterTests test_light_engine.PackTests
 run "B2 headless" \
   test_light_engine.ObjImportTests test_light_engine.GlbImportTests \
   test_light_engine.ObjExportTests test_light_engine.GlbExportTests \
@@ -115,6 +115,7 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
   run "C28 QtDial" test_light_engine.QtDialTests
   run "C29 QtUpdater" test_light_engine.QtUpdaterTests
   run "C30 QtWheel" test_light_engine.QtWheelTests
+  run "C31 QtPack" test_light_engine.QtPackTests
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

@@ -21,6 +21,7 @@ from . import meshio_obj as meshio_obj_mod
 from . import particles as particles_mod
 from . import style as style_mod
 from . import updater as updater_mod
+from .pack_api import PackManager
 from . import video as video_mod
 from .inspector_data import FIELD_HELP, _physics_enabled
 from .inspector_data import layout_rows_for, param_knobs_for
@@ -1147,6 +1148,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_downloader = None
         self._update_progress = None
         self._restart_after_quit = False
+        # PKL: the pack manager (§5.1/§5.2). Inert with zero
+        # packs installed — the base never depends on a pack.
+        # Created before the UI so the Packs menu and the wheel
+        # hooks can reach it; packs load after the UI is up,
+        # at the end of __init__ (real launches only).
+        self._pack_manager = PackManager(self)
+        self._packs_menu = None
         self._play_timer = QtCore.QTimer(self)
         self._play_timer.timeout.connect(self._advance_frame)
         self._build_ui()
@@ -1172,6 +1180,14 @@ class MainWindow(QtWidgets.QMainWindow):
         if update_check_enabled():
             QtCore.QTimer.singleShot(UPDATE_CHECK_DELAY_MS,
                                      self._start_update_check)
+        # PKL: load the enabled packs. Real launches only: a
+        # window with settings is the app (main.py passes them);
+        # test and verify windows pass none, and the test flag
+        # keeps the suite's dozens of windows from loading the
+        # user's real packs into screenshots. Tests drive the
+        # manager directly with a scratch packs folder.
+        if settings is not None and update_check_enabled():
+            self._pack_manager.load_enabled_packs()
 
     def closeEvent(self, event):
         # UI5 (U31): a close from the window system (the X button,
@@ -1191,6 +1207,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self._emitter_editor.close()
         if self._wheel is not None:
             self._wheel.close_wheel()
+        # PKL: packs stop with the window — unregister runs and
+        # every trace comes out, so nothing outlives the app.
+        self._pack_manager.unload_all()
         self._viewport.cleanup_gl()
         # UI3 (U5): remember where the window was for the next run.
         self._save_window_state()
@@ -1355,6 +1374,16 @@ class MainWindow(QtWidgets.QMainWindow):
         redo_action.setShortcut(QtGui.QKeySequence.Redo)
         redo_action.triggered.connect(self.redo)
         edit_menu.addAction(redo_action)
+        # PKL: the Packs menu — the pack list lives here, and
+        # packs add their declared menu items here too (a pack
+        # adds to the app; it never replaces the app's own
+        # menus, §5.2).
+        packs_menu = self.menuBar().addMenu("Packs")
+        manage_action = QtGui.QAction("Manage packs…", self)
+        manage_action.triggered.connect(self._open_packs_dialog)
+        packs_menu.addAction(manage_action)
+        packs_menu.addSeparator()
+        self._packs_menu = packs_menu
         # UPD: the Help menu starts here with the update check.
         # UI4 adds the How to Use index to this menu; it keeps
         # this entry where it is.
@@ -1525,6 +1554,9 @@ class MainWindow(QtWidgets.QMainWindow):
         inner = QtWidgets.QWidget()
         layout = QtWidgets.QVBoxLayout(inner)
         layout.setContentsMargins(6, 6, 6, 6)
+        # PKL: pack inspector sections join this layout, above
+        # the stretch (see _add_pack_section).
+        self._inspector_layout = layout
         layout.addWidget(QtWidgets.QLabel("Inspector"))
         self._sections = {}
         self._section_conditions = {}
@@ -1640,6 +1672,36 @@ class MainWindow(QtWidgets.QMainWindow):
         self._sections["physics"] = section
         self._section_conditions["physics"] = _physics_enabled
         layout.addWidget(section)
+
+    def _add_pack_section(self, title):
+        """PKL: a declared inspector section for a pack — a real
+        CollapsibleSection, above the stretch, like the built-in
+        sections. Returns the section; the pack fills
+        section.body_layout."""
+        section = CollapsibleSection(title)
+        layout = self._inspector_layout
+        layout.insertWidget(layout.count() - 1, section)
+        return section
+
+    def _remove_pack_section(self, section):
+        """PKL: take a pack's section out of the inspector, for
+        real (see _delete_widget in pack_api — deleteLater does
+        not fire under test pumping)."""
+        if section is None:
+            return
+        layout = self._inspector_layout
+        layout.removeWidget(section)
+        try:
+            import shiboken6
+            section.setParent(None)
+            shiboken6.delete(section)
+        except Exception:
+            section.setParent(None)
+            section.deleteLater()
+
+    def _open_packs_dialog(self):
+        """PKL: the pack list, from the Packs menu."""
+        self._pack_manager.open_dialog()
 
     def _build_timeline(self):
         bar = QtWidgets.QWidget()
@@ -1891,7 +1953,10 @@ class MainWindow(QtWidgets.QMainWindow):
         entry = STYLES.get(style)
         if entry is None:
             return "Plain color"
-        family = dict(FAMILIES).get(entry["family"], entry["family"])
+        family = dict(FAMILIES).get(
+            entry["family"],
+            self._pack_manager.family_display(entry["family"])
+            or entry["family"])
         parts = [family, entry["display"]]
         layout = resolve_layout(style, mat.get("layout"))
         if layout != "solid":
@@ -1912,12 +1977,18 @@ class MainWindow(QtWidgets.QMainWindow):
                 if entry["family"] == family_key:
                     entries.append((key, entry["display"],
                                     entry["base_color"]))
+        # PKL: styles a pack registered into its own new family
+        # ride along behind the built-in families (styles in a
+        # built-in family were already picked up above).
+        entries.extend(self._pack_manager.extra_style_entries())
         return entries
 
     def _wheel_slices(self, page):
         """The wheel model's slices for a page (test hook)."""
         if page not in self._wheel_model:
             self._wheel_model = self._wheel_model_dict()
+            # PKL: loaded packs append their declared slices.
+            self._pack_manager.extend_wheel_model(self._wheel_model)
         return self._wheel_model[page][0]
 
     def _find_wheel_slice(self, page, key):
@@ -2134,6 +2205,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._wheel is None:
             return
         self._wheel_model = self._wheel_model_dict()
+        # PKL: loaded packs append their declared slices.
+        self._pack_manager.extend_wheel_model(self._wheel_model)
         page = self._wheel.page
         slices, note = self._wheel_model[page]
         self._wheel.set_slices(slices, note)
@@ -2463,6 +2536,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self._wheel.dial.editingFinished.connect(
                 self._commit_live_edit)
             self._wheel.set_help(self._wheel_default_help())
+        # PKL: the wheel now exists — loaded packs put their
+        # bottom-row buttons on it.
+        self._pack_manager.attach_wheel(self._wheel)
         self._sync_wheel()
         self._wheel.open()
 
@@ -2505,6 +2581,12 @@ class MainWindow(QtWidgets.QMainWindow):
         if slice_ is None or not slice_.enabled:
             return
         payload = slice_.payload
+        if "pack_action" in payload:
+            # PKL: a pack's wheel slice. The manager runs it as
+            # one undo-step action, in the pack's own session.
+            pack_id, action = payload["pack_action"]
+            self._pack_manager.run_pack_slice(pack_id, action)
+            return
         if "bind" in payload:
             self._bind_wheel_dial(payload["bind"])
             return
@@ -3922,6 +4004,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if frame > end:
             frame = 0
         self.set_frame(frame)
+        # PKL: pack simulations step with playback (scrubbing
+        # the playhead does not step them — a step is a tick of
+        # the running simulation, not a pose).
+        self._pack_manager.step_simulations(frame)
 
     def _add_key(self):
         obj = find_object(self.scene, self.selected_id) if self.selected_id else None
