@@ -1358,9 +1358,10 @@ class FileIOTests(unittest.TestCase):
 class ShaderSourceTests(unittest.TestCase):
     """Headless checks on the GLSL sources and the draw path (T1)."""
 
-    def test_all_four_programs_exist(self):
+    def test_all_five_programs_exist(self):
         self.assertEqual(set(shaders.PROGRAMS),
-                         {"pbr_lite", "depth", "lines", "points"})
+                         {"pbr_lite", "depth", "lines", "points",
+                          "solid_matcap"})
 
     def test_all_sources_are_glsl_330_core(self):
         for name, (vert, frag) in shaders.PROGRAMS.items():
@@ -2206,7 +2207,8 @@ class QtViewportTests(unittest.TestCase):
         vp = window._viewport
         self.assertIsNone(vp._shader_error)
         self.assertEqual(set(vp._programs),
-                         {"pbr_lite", "depth", "lines", "points"})
+                         {"pbr_lite", "depth", "lines", "points",
+                          "solid_matcap"})
         for name, prog in vp._programs.items():
             self.assertTrue(prog.isLinked(), name)
         window.close()
@@ -14015,17 +14017,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-shd", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-m3", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-shd-RELEASE.zip",
+            "name": "REBLEND-v0.2-m3-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-shd-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-m3-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14039,7 +14041,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-shd", with_sha=True):
+    def _release(self, tag="v0.2-m3", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14067,13 +14069,13 @@ class UpdaterTests(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as archive:
             archive.writestr("main.py", replace_main)
             archive.writestr("light_engine/__init__.py",
-                             "__version__ = \"0.2-m1\"\n")
+                             "__version__ = \"0.2-shd\"\n")
             archive.writestr("newfile.txt", "new\n")
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-shd"):
+    def _stage(self, tmp, app=None, tag="v0.2-m3"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14097,27 +14099,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-m1, so the updater
+        # Pinned: this tree ships as v0.2-shd, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-m1")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-shd")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-m1")
+        payload = _release_payload(tag="v0.2-shd")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-m1")
+        self.assertEqual(result["latest"], "v0.2-shd")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-shd")).encode()}))
+                    _release_payload(tag="v0.2-m3")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-shd")
+        self.assertEqual(result["latest"], "v0.2-m3")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14186,10 +14188,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-shd", "assets": [
+        payload = {"tag_name": "v0.2-m3", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-shd-RELEASE.zip",
+            {"name": "REBLEND-v0.2-m3-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14268,7 +14270,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-shd")
+            self.assertEqual(pending["tag"], "v0.2-m3")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14278,7 +14280,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-shd",
+            release = {"tag": "v0.2-m3",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14300,7 +14302,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-shd",
+            release = {"tag": "v0.2-m3",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14316,7 +14318,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-shd",
+            release = {"tag": "v0.2-m3",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14334,7 +14336,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-shd",
+            release = {"tag": "v0.2-m3",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14354,12 +14356,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-shd")
+            self.assertEqual(result["tag"], "v0.2-m3")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-shd",
+            self.assertIn("v0.2-m3",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14402,7 +14404,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-shd", "sha256": digest,
+                {"tag": "v0.2-m3", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14421,7 +14423,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-shd", "sha256": digest,
+                {"tag": "v0.2-m3", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14446,7 +14448,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-shd", "sha256": digest,
+                {"tag": "v0.2-m3", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14472,7 +14474,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-shd"}))
+                json.dumps({"tag": "v0.2-m3"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14586,7 +14588,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-shd", with_sha=True):
+    def _release(self, tag="v0.2-m3", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14636,15 +14638,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-m1",
-                    "release": self._release(tag="v0.2-m1")}
+            return {"state": "current", "latest": "v0.2-shd",
+                    "release": self._release(tag="v0.2-shd")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-m1", self._infos[0][1])
+        self.assertIn("v0.2-shd", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14664,8 +14666,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-m1",
-                    "release": self._release(tag="v0.2-m1")}
+            return {"state": "current", "latest": "v0.2-shd",
+                    "release": self._release(tag="v0.2-shd")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14694,14 +14696,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-shd",
+            return {"state": "newer", "latest": "v0.2-m3",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-shd", self._questions[0][1])
+        self.assertIn("v0.2-m3", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14712,7 +14714,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-shd",
+            return {"state": "newer", "latest": "v0.2-m3",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14820,7 +14822,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-shd")
+            self.assertEqual(pending["tag"], "v0.2-m3")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14832,7 +14834,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-m1",
+            return {"state": "current", "latest": "v0.2-shd",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -15597,14 +15599,14 @@ class PackTests(unittest.TestCase):
 
     def test_requirement_status(self):
         status, _msg = packs_mod.requirement_status(
-            ">=0.2", "0.2-m1")
+            ">=0.2", "0.2-shd")
         self.assertEqual(status, "ok")
         status, message = packs_mod.requirement_status(
-            ">=9.9", "0.2-m1")
+            ">=9.9", "0.2-shd")
         self.assertEqual(status, "refused")
         self.assertIn("9.9", message)
         status, _msg = packs_mod.requirement_status(
-            "banana", "0.2-m1")
+            "banana", "0.2-shd")
         self.assertEqual(status, "warning")
 
 
@@ -16297,6 +16299,420 @@ class QtMeshEditTests(unittest.TestCase):
         self.assertEqual(vp.edit_selection, set())
         self.assertEqual(len(window._undo_stack), depth)
         window.close()
+
+
+class ShadingModeTests(unittest.TestCase):
+    """SHD headless: the wireframe edge derivation and the cheap
+    solid/matcap shader sources."""
+
+    def test_wireframe_edges_weld_seams_and_dedupe(self):
+        # A box is 8 corners however its render vertices are split
+        # for UV and normal seams: 12 box edges plus the 6 real
+        # triangle diagonals, each once. Soup and indexed agree.
+        for mesh in (geometry.tessellate("box", {}),
+                     geometry.tessellate_indexed("box", {})):
+            points, edges = meshedit_mod.wireframe_edges(mesh)
+            self.assertEqual(len(points), 8)
+            self.assertEqual(len(edges), 18)
+            self.assertEqual(len(set(edges)), 18)
+            for a, b in edges:
+                self.assertLess(a, b)
+        points, edges = meshedit_mod.wireframe_edges(
+            geometry.tessellate("plane", {}))
+        self.assertEqual((len(points), len(edges)), (4, 5))
+        # The edit topology and the wireframe are one derivation:
+        # an edited mesh shows exactly the edges Edit mode picks.
+        mesh = _m1_box_mesh()
+        topology = meshedit_mod.MeshTopology(mesh)
+        self.assertEqual(meshedit_mod.wireframe_edges(mesh),
+                         (topology.vertex_positions, topology.edges))
+
+    def test_wireframe_edges_empty_partial_and_dense(self):
+        self.assertEqual(meshedit_mod.wireframe_edges(
+            {"positions": [], "indices": []}), ([], []))
+        # A trailing partial triangle is left out, never a crash.
+        points, edges = meshedit_mod.wireframe_edges({
+            "positions": [0, 0, 0, 10, 0, 0, 0, 10, 0, 5, 5, 5],
+            "indices": [0, 1, 2, 3]})
+        self.assertEqual(len(edges), 3)
+        # No cap: a dense sphere keeps every real edge.
+        mesh = geometry.tessellate_indexed(
+            "sphere", {"radius": 50.0, "segments": 160, "rings": 100})
+        points, edges = meshedit_mod.wireframe_edges(mesh)
+        self.assertGreater(mesh["tri_count"], 30000)
+        self.assertEqual(len(edges), len(set(edges)))
+        # Every non-degenerate edge of 32,000 triangles (the pole
+        # triangles collapse one edge each), nothing dropped.
+        self.assertEqual(len(edges), 47840)
+
+    def test_solid_matcap_shader_is_cheap_and_asset_free(self):
+        vert, frag = shaders.PROGRAMS["solid_matcap"]
+        # No texture of any kind: Solid cannot read a material map
+        # and Matcap ships no capture image.
+        self.assertNotIn("sampler", vert + frag)
+        self.assertNotIn("uShadowMap", frag)
+        self.assertNotIn("uLightPos", frag)
+        # Solid flat-lights the real triangle from derivatives;
+        # Matcap answers to the view-space normal.
+        self.assertIn("dFdx(vWorldPos)", frag)
+        self.assertIn("dFdy(vWorldPos)", frag)
+        self.assertIn("mat3(uView) * (uNormalMatrix * aNormal)", vert)
+        self.assertIn("normalize(vViewNormal)", frag)
+        self.assertIn("uniform int uMode", frag)
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtShadingModeTests(unittest.TestCase):
+    """SHD GUI: four real viewport modes proven in pixels, the
+    picker and Z, the M1 overlay in every mode, particles, and
+    exports that stay full Shaded."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = QtWidgets.QApplication.instance()
+        if cls._app is None:
+            cls._app = QtWidgets.QApplication([])
+        from light_engine.window import MainWindow
+        cls.MainWindow = MainWindow
+
+    def _pump(self, rounds=6):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(rounds):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(25)
+
+    def _window(self, objects, select=None, scene=None):
+        if scene is None:
+            scene = scene_mod.new_scene()
+            scene["objects"] = objects
+        window = self.MainWindow(scene=scene)
+        window.resize(1100, 700)
+        window.show()
+        self._pump()
+        vp = window._viewport
+        vp.target = (0.0, 0.0, 0.0)
+        vp.distance = 460.0
+        vp.azimuth = -126.0
+        vp.elevation = 29.0
+        if select:
+            window._select(select)
+        self._pump(3)
+        return window
+
+    def _grab(self, window, mode=None):
+        from PySide6 import QtGui
+        if mode is not None:
+            window._set_shading_mode(mode)
+        window._viewport.update()
+        self._pump(4)
+        return window._viewport.grabFramebuffer().convertToFormat(
+            QtGui.QImage.Format_RGB888)
+
+    @staticmethod
+    def _pixels(image):
+        raw = bytes(image.constBits())
+        stride = image.bytesPerLine()
+        return [raw[y * stride + x * 3:y * stride + x * 3 + 3]
+                for y in range(image.height())
+                for x in range(image.width())]
+
+    def _differing(self, a, b):
+        self.assertEqual((a.width(), a.height()),
+                         (b.width(), b.height()))
+        return sum(1 for x, y in zip(self._pixels(a), self._pixels(b))
+                   if x != y)
+
+    def _near(self, image, rgb, tolerance=28):
+        return sum(1 for pixel in self._pixels(image)
+                   if all(abs(pixel[i] - rgb[i]) <= tolerance
+                          for i in range(3)))
+
+    @staticmethod
+    def _sphere(obj_id="ball", texture="wood_cathedral"):
+        obj = scene_mod.new_object(
+            "sphere", name="Ball",
+            params={"radius": 85.0, "segments": 32, "rings": 16},
+            material={"base_color": "#b0703a", "texture": texture,
+                      "roughness": 0.45})
+        obj["id"] = obj_id
+        return obj
+
+    def test_default_shaded_picker_z_and_no_scene_change(self):
+        from PySide6 import QtCore
+        from PySide6.QtTest import QTest
+        window = self._window([self._sphere()], select="ball")
+        vp = window._viewport
+        # Shaded at launch, in the viewport and in the picker, and
+        # the picker costs the window no minimum width (a remembered
+        # 900 px geometry still fits).
+        self.assertEqual(vp.shading_mode, "shaded")
+        self.assertEqual(window._shading_combo.currentText(), "Shaded")
+        self.assertEqual(
+            [window._shading_combo.itemText(i)
+             for i in range(window._shading_combo.count())],
+            ["Wireframe", "Solid", "Shaded", "Matcap"])
+        self.assertLessEqual(window.minimumSizeHint().width(), 900)
+        self.assertIn("solid_matcap", vp._programs)
+        with self.assertRaises(ValueError):
+            vp.set_shading_mode("xray")
+        default = self._grab(window)
+        self.assertEqual(self._differing(default,
+                                         self._grab(window, "shaded")), 0)
+        before = copy.deepcopy(window.scene)
+        undo = len(window._undo_stack)
+        modified = window.isWindowModified()
+        # Z steps the picker's order and wraps, picker in sync.
+        # (Xvfb has no window manager: activate first, as the
+        # gizmo shortcut tests do, or setFocus is a no-op.)
+        window.activateWindow()
+        vp.setFocus()
+        self._pump(3)
+        for want in ("matcap", "wireframe", "solid", "shaded"):
+            QTest.keyClick(vp, QtCore.Qt.Key_Z)
+            self._pump(3)
+            self.assertEqual(vp.shading_mode, want)
+            self.assertEqual(window._shading_combo.currentData(), want)
+        # The picker itself drives the viewport.
+        window._shading_combo.setCurrentIndex(
+            window._shading_combo.findData("wireframe"))
+        self._pump(3)
+        self.assertEqual(vp.shading_mode, "wireframe")
+        # Z while typing a name types; it never switches the view.
+        window._name_edit.setFocus()
+        self._pump(3)
+        QTest.keyClick(window._name_edit, QtCore.Qt.Key_Z)
+        self._pump(3)
+        self.assertEqual(vp.shading_mode, "wireframe")
+        self.assertIn("z", window._name_edit.text().lower())
+        window._name_edit.setText("Ball")
+        # View state only: same scene, no undo step, no unsaved mark.
+        self.assertEqual(window.scene, before)
+        self.assertEqual(len(window._undo_stack), undo)
+        self.assertEqual(window.isWindowModified(), modified)
+        window.close()
+
+    def test_each_mode_renders_and_wireframe_shows_real_edges(self):
+        window = self._window([self._sphere()], select="ball")
+        vp = window._viewport
+        shots = {mode: self._grab(window, mode)
+                 for mode in ("wireframe", "solid", "shaded", "matcap")}
+        modes = list(shots)
+        for i, a in enumerate(modes):
+            for b in modes[i + 1:]:
+                self.assertGreater(self._differing(shots[a], shots[b]),
+                                   1000, (a, b))
+        # The pale edge colour is really on screen in wireframe, and
+        # the faces are not: far fewer non-background pixels than a
+        # filled mode over the same sphere.
+        self.assertGreater(self._near(shots["wireframe"],
+                                      (158, 179, 209)), 200)
+        background = (23, 23, 26)
+        filled = {mode: len(self._pixels(shots[mode]))
+                  - self._near(shots[mode], background, tolerance=4)
+                  for mode in ("wireframe", "solid")}
+        self.assertLess(filled["wireframe"], filled["solid"])
+        # The selection box survives every mode (its yellow).
+        for mode, shot in shots.items():
+            self.assertGreater(self._near(shot, (255, 217, 51)), 20, mode)
+        # The cached buffer holds two line vertices per real unique
+        # edge, and a repaint reuses the same buffer object — no
+        # per-paint topology rebuild.
+        _points, edges = meshedit_mod.wireframe_edges(
+            geometry.tessellate_indexed(
+                "sphere", {"radius": 85.0, "segments": 32, "rings": 16}))
+        entry = vp._wireframes["ball"][1]
+        self.assertEqual(entry[2], len(edges) * 2)
+        self._grab(window, "wireframe")
+        self.assertIs(vp._wireframes["ball"][1], entry)
+        # A geometry change rebuilds it under the new mesh key.
+        scene_mod.find_object(window.scene, "ball")["params"]["rings"] = 8
+        self._grab(window, "wireframe")
+        self.assertIsNot(vp._wireframes["ball"][1], entry)
+        self.assertLess(vp._wireframes["ball"][1][2], entry[2])
+        window.close()
+
+    def test_solid_ignores_texture_and_matcap_reads_normals(self):
+        window = self._window([self._sphere()])
+        obj = scene_mod.find_object(window.scene, "ball")
+        shaded_wood = self._grab(window, "shaded")
+        solid_wood = self._grab(window, "solid")
+        matcap = self._grab(window, "matcap")
+        # A different texture, roughness, and scene lights: Shaded
+        # answers, Solid and Matcap do not move one pixel.
+        obj["material"].update({"texture": "brick_stretcher",
+                                "roughness": 0.95, "metalness": 0.8})
+        for light in window.scene["lights"]:
+            light["intensity"] = 0.05
+        self.assertGreater(
+            self._differing(shaded_wood, self._grab(window, "shaded")),
+            1000)
+        self.assertEqual(
+            self._differing(solid_wood, self._grab(window, "solid")), 0)
+        self.assertEqual(
+            self._differing(matcap, self._grab(window, "matcap")), 0)
+        # Matcap is a gradient over the form, not a flat fill: the
+        # sphere's middle carries many distinct colours.
+        width, height = matcap.width(), matcap.height()
+        centre = {bytes(matcap.pixelColor(x, y).getRgb()[:3])
+                  for x in range(width // 2 - 60, width // 2 + 60, 4)
+                  for y in range(height // 2 - 60, height // 2 + 60, 4)}
+        self.assertGreater(len(centre), 20)
+        # The camera moves the studio over the surface.
+        window._viewport.azimuth += 35.0
+        self.assertGreater(
+            self._differing(matcap, self._grab(window, "matcap")), 1000)
+        window._viewport.azimuth -= 35.0
+        # Stored normals drive Matcap and only Matcap: the same
+        # silhouette with every normal pointing up shades
+        # differently, while Solid still flat-lights the real
+        # triangles from their geometry.
+        mesh = geometry.tessellate_indexed(
+            "sphere", {"radius": 85.0, "segments": 32, "rings": 16})
+        obj.update({"shape": "mesh", "mesh_revision": 0, "mesh_data": {
+            key: list(mesh[key])
+            for key in ("positions", "normals", "uvs", "indices")}})
+        self.assertEqual(
+            self._differing(solid_wood, self._grab(window, "solid")), 0)
+        obj["mesh_data"]["normals"] = (
+            [0.0, 0.0, 1.0] * (len(mesh["positions"]) // 3))
+        obj["mesh_revision"] = 1
+        self.assertGreater(
+            self._differing(matcap, self._grab(window, "matcap")), 1000)
+        self.assertEqual(
+            self._differing(solid_wood, self._grab(window, "solid")), 0)
+        window.close()
+
+    def test_edit_overlay_and_picking_in_every_mode(self):
+        box = scene_mod.new_object(
+            "box", name="Crate", params={"size": [150.0, 120.0, 100.0]},
+            material={"base_color": "#446688"})
+        box["id"] = "crate"
+        window = self._window([box], select="crate")
+        self.assertTrue(window._enter_edit_mode())
+        vp = window._viewport
+        vp.distance = 460.0
+        window._set_element_mode("edge")
+        vp.set_edit_selection({0})
+        self._pump(3)
+        # The orange selected edge and its points draw over every
+        # mode, wireframe included (the overlay is depth-off).
+        for mode in ("wireframe", "solid", "shaded", "matcap"):
+            shot = self._grab(window, mode)
+            self.assertGreater(self._near(shot, (255, 140, 20)), 15, mode)
+            self.assertTrue(vp.edit_mode)
+        # Picking is mode-blind: a projected vertex still picks in
+        # wireframe.
+        window._set_shading_mode("wireframe")
+        window._set_element_mode("vertex")
+        self._pump(3)
+        projected = [p for p in vp.project_edit_vertices() if p]
+        self.assertTrue(projected)
+        self.assertIsNotNone(vp.pick_edit_element(
+            int(round(projected[0][0])), int(round(projected[0][1]))))
+        # An M1 delete invalidates the wireframe cache with the mesh
+        # key: the next wireframe paint holds fewer edges.
+        before = vp._wireframes["crate"]
+        window._set_element_mode("vertex")
+        vp.set_edit_selection({0})
+        self.assertTrue(window._delete_edit_selection())
+        self._grab(window, "wireframe")
+        after = vp._wireframes["crate"]
+        self.assertNotEqual(after[0], before[0])
+        self.assertLess(after[1][2], before[1][2])
+        window.close()
+
+    def test_exports_and_still_stay_full_shaded(self):
+        from PySide6 import QtGui, QtWidgets
+        window = self._window([self._sphere()], select="ball")
+        vp = window._viewport
+        # A stepped-down tuner as well as a modelling mode: the
+        # export override forces level 0 and Shaded together.
+        vp._set_quality_level(4)
+        with tempfile.TemporaryDirectory() as tmp:
+            def render(name, mode):
+                window._set_shading_mode(mode)
+                self._pump(3)
+                path = os.path.join(tmp, name)
+                self.assertTrue(window.render_frame_to(0, path))
+                # The viewport keeps its own mode after the export.
+                self.assertEqual(vp.shading_mode, mode)
+                return QtGui.QImage(path).convertToFormat(
+                    QtGui.QImage.Format_RGB888)
+
+            shaded = render("shaded.png", "shaded")
+            for mode in ("wireframe", "solid", "matcap"):
+                self.assertEqual(
+                    self._differing(shaded, render(mode + ".png", mode)),
+                    0, mode)
+            # Render still too, through its real dialog flow with the
+            # save dialog answered for it. The gizmo stays in a
+            # still, as it always has; only the shading is forced.
+            original = QtWidgets.QFileDialog.getSaveFileName
+            try:
+                stills = {}
+                for mode in ("shaded", "wireframe"):
+                    path = os.path.join(tmp, "still-" + mode + ".png")
+                    QtWidgets.QFileDialog.getSaveFileName = staticmethod(
+                        lambda *a, p=path, **k: (p, ""))
+                    window._set_shading_mode(mode)
+                    self._pump(3)
+                    window._render_still()
+                    stills[mode] = QtGui.QImage(path).convertToFormat(
+                        QtGui.QImage.Format_RGB888)
+            finally:
+                QtWidgets.QFileDialog.getSaveFileName = original
+            self.assertFalse(stills["shaded"].isNull())
+            self.assertEqual(
+                self._differing(stills["shaded"], stills["wireframe"]), 0)
+        window.close()
+
+    def test_particles_emitters_hidden_and_empty_meshes(self):
+        scene = scene_mod.load_scene(
+            str(HERE / "examples" / "particles-demo.json"))
+        window = self._window([], scene=scene)
+        vp = window._viewport
+        window.set_frame(24)
+        self._pump()
+        # Particles are points, not mesh: every mode draws the same
+        # live stream, and the emitters' marker boxes never crash a
+        # modelling mode.
+        counts = {}
+        for mode in ("wireframe", "solid", "shaded", "matcap"):
+            self._grab(window, mode)
+            counts[mode] = vp._particle_count
+        self.assertGreater(counts["shaded"], 0)
+        self.assertEqual(len(set(counts.values())), 1, counts)
+        window.close()
+
+        hidden = self._sphere("hidden")
+        hidden["visible"] = False
+        missing = scene_mod.new_object("mesh", name="Missing")
+        missing.update({"id": "missing",
+                        "mesh_file": "assets/not-there.mesh.json"})
+        empty = scene_mod.new_object("mesh", name="Empty")
+        empty.update({"id": "empty", "mesh_revision": 0, "mesh_data": {
+            "positions": [], "normals": [], "uvs": [], "indices": []}})
+        window = self._window([self._sphere(), hidden, missing, empty])
+        # The missing file was skipped at load, as it always is.
+        self.assertIsNone(scene_mod.find_object(window.scene, "missing"))
+        vp = window._viewport
+        for mode in ("wireframe", "solid", "shaded", "matcap"):
+            self._grab(window, mode)  # no crash, any mode
+        # The emptied mesh has no edges and caches that honestly;
+        # the hidden sphere was never drawn or buffered.
+        self.assertIsNone(vp._wireframes["empty"][1])
+        self.assertNotIn("hidden", vp._wireframes)
+        self.assertNotIn("hidden", vp._vbos)
+        wireframe = self._grab(window, "wireframe")
+        window.scene["objects"] = [
+            o for o in window.scene["objects"] if o["id"] == "ball"]
+        self.assertEqual(
+            self._differing(wireframe, self._grab(window, "wireframe")), 0)
+        # Deleted objects prune their wireframe buffers too.
+        self.assertNotIn("empty", vp._wireframes)
+        window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

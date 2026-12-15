@@ -1,6 +1,6 @@
 """GLSL shader sources for the OpenGL 3.3 Core renderer (T1).
 
-Four programs, all GLSL 330:
+Five programs, all GLSL 330:
 
 - ``pbr_lite``: the object program. Per-fragment Cook-Torrance PBR
   (GGX distribution, Schlick Fresnel, Smith geometry) with the
@@ -20,6 +20,13 @@ Four programs, all GLSL 330:
   viewport draws live particles with it: one merged VBO, two draw
   calls by blend mode (alpha for smoke/dust/snow, additive for
   fire/sparks).
+- ``solid_matcap``: the two cheap viewport modes (SHD) in one
+  program, picked by a mode uniform. Solid is flat-lit from the
+  face normal the fragment derivatives give, in the object's base
+  colour, with no texture, shadow, or scene light read at all.
+  Matcap maps the view-space normal into a procedural studio
+  gradient computed in the shader — no image asset ships or loads.
+  Wireframe needs no new program: the lines program draws it.
 
 The sources are plain module constants so they can be inspected and
 tested without Qt. Compiling needs a current GL context; the compile
@@ -635,11 +642,119 @@ void main() {
 }
 """
 
+# -- solid_matcap (SHD) ---------------------------------------------------
+# The cheap viewport modes over the same object VAOs the shaded pass
+# uses (position 0, normal 1; the uv attribute rides along unused).
+# uMode 0 is Solid, 1 is Matcap.
+#
+# Solid lights each triangle flat: the face normal comes from the
+# screen-space derivatives of the world position, so a smooth-shaded
+# sphere still shows its real facets and no per-face data has to be
+# stored or rebuilt. Two fixed directions (a key from above, a weak
+# fill from the other side) plus a hemisphere term — the scene's
+# lights, textures, wear, and shadow map are never read, which is
+# what makes the mode fast and what makes a texture change leave its
+# pixels alone. The object's base colour stays, so objects keep
+# their identity while modelling.
+#
+# Matcap is the classic material-capture lookup with the capture
+# computed instead of loaded: the view-space normal's x/y pick a
+# point in a procedural studio (dark floor, pale backdrop, one soft
+# key highlight, a cool rim where the surface turns away). Because
+# the normal is in view space, the studio stays put and the shading
+# answers to both the surface direction and the camera, exactly the
+# way a captured matcap image would. Material colour is ignored on
+# purpose: matcap is for reading form.
+
+SOLID_MATCAP_VERT = """#version 330 core
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+uniform mat3 uNormalMatrix;
+
+out vec3 vWorldPos;
+out vec3 vViewNormal;
+
+void main() {
+    vec4 worldPos = uModel * vec4(aPos, 1.0);
+    vWorldPos = worldPos.xyz;
+    // The normal matrix already undoes the model matrix's scale;
+    // the view matrix is a rigid camera move, so its upper 3x3
+    // carries the world normal into view space as-is.
+    vViewNormal = mat3(uView) * (uNormalMatrix * aNormal);
+    gl_Position = uProj * uView * worldPos;
+}
+"""
+
+SOLID_MATCAP_FRAG = """#version 330 core
+in vec3 vWorldPos;
+in vec3 vViewNormal;
+
+uniform int uMode;
+uniform vec3 uBaseColor;
+
+out vec4 FragColor;
+
+vec3 solidColor() {
+    // One normal for the whole triangle, from the derivatives of
+    // the interpolated world position. cross(right, up) points
+    // back at the camera for a front face; a back face (seen
+    // through an open mesh) flips so it still lights instead of
+    // going black.
+    vec3 n = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+    float len = length(n);
+    n = len > 0.0 ? n / len : vec3(0.0, 0.0, 1.0);
+    if (!gl_FrontFacing) {
+        n = -n;
+    }
+    vec3 key = normalize(vec3(-0.45, -0.35, 0.82));
+    vec3 fill = normalize(vec3(0.65, 0.45, 0.20));
+    float light = 0.30
+        + 0.62 * max(dot(n, key), 0.0)
+        + 0.16 * max(dot(n, fill), 0.0)
+        + 0.08 * (n.z * 0.5 + 0.5);
+    return uBaseColor * light;
+}
+
+vec3 matcapColor() {
+    vec3 n = normalize(vViewNormal);
+    if (!gl_FrontFacing) {
+        n = -n;
+    }
+    // The capture lookup: normal x/y into the studio picture.
+    vec2 m = n.xy * 0.5 + 0.5;
+    vec3 color = mix(vec3(0.10, 0.11, 0.14), vec3(0.46, 0.45, 0.43),
+                     smoothstep(0.05, 0.95, m.y));
+    // A brighter backdrop band behind the subject, the way a
+    // studio sweep catches the light.
+    color += vec3(0.06, 0.06, 0.05)
+        * smoothstep(0.35, 0.0, abs(m.y - 0.62));
+    // The soft key highlight, upper left.
+    float spot = max(0.0, 1.0 - distance(m, vec2(0.33, 0.80)) * 2.4);
+    color += vec3(0.55, 0.51, 0.44) * pow(spot, 3.0);
+    // A smaller cool fill from the right.
+    float fillSpot = max(0.0, 1.0 - distance(m, vec2(0.82, 0.45)) * 2.8);
+    color += vec3(0.20, 0.26, 0.34) * pow(fillSpot, 2.0);
+    // Rim where the surface turns away from the camera, so the
+    // silhouette separates from the dark viewport.
+    color += vec3(0.22, 0.30, 0.40) * pow(1.0 - abs(n.z), 3.0);
+    return color;
+}
+
+void main() {
+    FragColor = vec4(uMode == 1 ? matcapColor() : solidColor(), 1.0);
+}
+"""
+
 PROGRAMS = {
     "pbr_lite": (PBR_LITE_VERT, PBR_LITE_FRAG),
     "depth": (DEPTH_VERT, DEPTH_FRAG),
     "lines": (LINES_VERT, LINES_FRAG),
     "points": (POINTS_VERT, POINTS_FRAG),
+    "solid_matcap": (SOLID_MATCAP_VERT, SOLID_MATCAP_FRAG),
 }
 
 

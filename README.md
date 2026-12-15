@@ -49,6 +49,17 @@ given, the example tabletop scene opens.
   copied into the scene for editing, so the imported file is not
   rewritten. Edited geometry saves in the scene and is used by
   reload and export.
+- Shading picker under the viewport, next to Frame: Wireframe,
+  Solid, Shaded, and Matcap. Shaded is the full materials and the
+  view every launch opens in. Wireframe shows each mesh's real
+  edges, far side included, so the geometry can be read while
+  modelling. Solid is fast flat colour with no textures, scene
+  lights, or shadows. Matcap puts the form under plain studio
+  light, with no material colour, so shape is easy to judge. Press
+  Z in the viewport to step through the four. The grid, selection,
+  edit overlay, gizmo, and particles stay in every view, in Object
+  and Edit mode alike. The view is never saved into the scene, and
+  renders and exports always use full Shaded quality.
 - Add panel: add a primitive or an emitter (fire preset by default).
   Inspector: collapsible sections (Object, Transform, Physics) with
   a plain-words line under every field, plus a one-line material

@@ -47,6 +47,26 @@ again — hysteresis-guarded, no user-visible setting. Exports always
 render at full quality (full_quality), whatever level the tuner
 sits at.
 
+Viewport shading modes (SHD): Shaded is the render above and the
+launch default, so an existing scene opens looking exactly as it
+did. Wireframe draws each mesh's real unique edges (the editable
+topology's derivation, cached per object by the same key its VBO
+uses, so a dense mesh is walked once per geometry change, never per
+paint) through the lines program, depth test on — with no faces
+written, the far side's edges show through, which is what modelling
+wants. Solid and Matcap share one cheap shader over the same object
+VAOs: Solid flat-lights the real triangles in the base colour with
+no texture, scene light, or shadow read; Matcap maps the view-space
+normal into a procedural studio computed in the shader. The shadow
+pass runs for Shaded only. The grid, selection box, M1 edit overlay,
+gizmo, particles, and pack overlays draw the same in every mode —
+particles are points, not mesh, so hiding them in a modelling mode
+would only hide the user's work, and an emitter's small marker box
+is a mesh like any other. The mode is session view state, never
+scene data, and full_quality() forces Shaded as well as level 0, so
+every render and export is full Shaded quality whatever the
+viewport is showing.
+
 Units are cm, z-up.
 """
 from __future__ import annotations
@@ -189,6 +209,17 @@ QUALITY_LEVELS = ((2048, 1.0), (1024, 1.0), (512, 1.0),
 # quality, Draft shadows off at three-quarter render scale.
 QUALITY_MODES = ("auto", "final", "balanced", "draft")
 QUALITY_MODE_LEVELS = {"final": 0, "balanced": 1, "draft": 4}
+
+# Viewport shading modes (SHD), in the order the window's picker
+# lists them and the Z shortcut steps through them. "shaded" is the
+# full material render and the launch default; the other three are
+# modelling views. Session view state only — never scene data, never
+# remembered across launches, so a scene always opens Shaded.
+SHADING_MODES = ("wireframe", "solid", "shaded", "matcap")
+# The wireframe line colour: a pale blue-grey that reads on the dark
+# viewport without competing with the yellow selection box or the
+# cyan and orange M1 edit overlay drawn over it.
+WIREFRAME_COLOR = (0.62, 0.70, 0.82)
 
 # Render-scale blit (UI11): a fullscreen triangle that samples the
 # scaled framebuffer's texture, upscaling it to the widget. No
@@ -424,6 +455,15 @@ class Viewport(QOpenGLWidget):
         # tuner steps aside until the mode returns to "auto".
         self._quality_mode = "auto"
         self._quality_pinned = None
+        # Shading mode (SHD): Shaded at launch, always, so an
+        # existing scene opens looking exactly as it did before
+        # the modes existed. _wireframes caches one line buffer
+        # per object id — (mesh key, (vao, vbo, vertex count) or
+        # None for a mesh with no edges) — built lazily on the
+        # first wireframe paint and rebuilt only when the mesh key
+        # changes, the same lifecycle as _vbos.
+        self._shading_mode = "shaded"
+        self._wireframes = {}
         # Render scale (UI11): the scaled FBO + blit program, built
         # lazily on the first scaled paint and rebuilt when the
         # widget size or the scale changes. _target_fbo/_target_size
@@ -691,9 +731,25 @@ class Viewport(QOpenGLWidget):
         for entry in self._vbos.values():
             self._destroy_entry(entry)
         self._vbos = {}
+        for _key, entry in self._wireframes.values():
+            self._destroy_wireframe(entry)
+        self._wireframes = {}
         if made_current:
             try:
                 self.doneCurrent()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _destroy_wireframe(entry):
+        """Destroy one cached wireframe line VAO + VBO (SHD), or
+        nothing for a mesh that had no edges. Caller must have the
+        GL context current, as with _destroy_entry."""
+        if entry is None:
+            return
+        for gl_obj in entry[:2]:
+            try:
+                gl_obj.destroy()
             except Exception:
                 pass
 
@@ -712,6 +768,10 @@ class Viewport(QOpenGLWidget):
             self._mesh_paths.pop(oid, None)
             self._inline_meshes.pop(oid, None)
             self._mesh_buffer_versions.pop(oid, None)
+        # Wireframe buffers (SHD) prune on their own: an object
+        # only ever painted in wireframe has no VBO entry above.
+        for oid in [oid for oid in self._wireframes if oid not in live]:
+            self._destroy_wireframe(self._wireframes.pop(oid)[1])
 
     def _is_indexed(self, obj):
         """True when the object draws through the indexed path: mesh
@@ -942,6 +1002,9 @@ class Viewport(QOpenGLWidget):
         for entry in self._vbos.values():
             self._destroy_entry(entry)
         self._vbos = {}
+        for _key, entry in self._wireframes.values():
+            self._destroy_wireframe(entry)
+        self._wireframes = {}
         self._indexed = set()
         if self._grid is not None:
             try:
@@ -1052,6 +1115,22 @@ class Viewport(QOpenGLWidget):
         return (obj["shape"], repr(sorted(obj.get("params", {}).items())),
                 self._is_indexed(obj))
 
+    def _geometry_for(self, obj):
+        """The mesh dict one object draws from, through the exact
+        path its VBO uses: the asset or inline data for a mesh
+        object (an empty mesh when it cannot load, so a paint never
+        crashes on a bad file), the indexed tessellation for a
+        smooth or forced-indexed primitive, the soup otherwise.
+        The wireframe buffer (SHD) reads the same dict, so the
+        edges are the edges of the triangles on screen, never a
+        second opinion about the shape."""
+        if obj.get("shape") == "mesh":
+            return self._mesh_for(obj) or {"positions": [], "normals": [],
+                                           "uvs": [], "indices": []}
+        if self._is_indexed(obj):
+            return tessellate_indexed(obj["shape"], obj.get("params", {}))
+        return tessellate(obj["shape"], obj.get("params", {}))
+
     def _ensure_vbo(self, obj):
         key = self._mesh_key(obj)
         entry = self._vbos.get(obj["id"])
@@ -1060,17 +1139,9 @@ class Viewport(QOpenGLWidget):
         if entry is not None:
             self._destroy_entry(entry)
         indexed = self._is_indexed(obj)
-        if obj.get("shape") == "mesh":
-            # Mesh geometry comes from the asset (T7), always indexed.
-            # An unloadable mesh draws nothing: an empty mesh builds
-            # an empty VAO/IBO and glDrawElements with count 0 is a
-            # no-op, so a paint never crashes on a bad mesh file.
-            mesh = self._mesh_for(obj) or {"positions": [], "normals": [],
-                                           "uvs": [], "indices": []}
-        elif indexed:
-            mesh = tessellate_indexed(obj["shape"], obj.get("params", {}))
-        else:
-            mesh = tessellate(obj["shape"], obj.get("params", {}))
+        # An unloadable mesh draws nothing: an empty mesh builds an
+        # empty VAO/IBO and glDrawElements with count 0 is a no-op.
+        mesh = self._geometry_for(obj)
         flat, verts = _interleaved(mesh)
         buf = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
         buf.create()
@@ -1110,6 +1181,36 @@ class Viewport(QOpenGLWidget):
             ibo.release()
         entry = (buf, vao, ibo, count, indexed, key)
         self._vbos[obj["id"]] = entry
+        return entry
+
+    def _ensure_wireframe(self, obj):
+        """One object's cached wireframe line buffer (SHD), or None
+        when its mesh has no edges (an unloadable or emptied mesh).
+
+        Keyed by _mesh_key, exactly like the VBO: a geometry change
+        — new parameters, an M1 edit's revision or buffer version,
+        another asset file — rebuilds it, and nothing else does.
+        The topology walk that welds split render vertices and
+        dedupes shared edges therefore runs once per geometry
+        change, never per paint, however dense the mesh is. There
+        is no edge cap; the buffer is two line vertices per real
+        edge."""
+        key = self._mesh_key(obj)
+        cached = self._wireframes.get(obj["id"])
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        if cached is not None:
+            self._destroy_wireframe(cached[1])
+        points, edges = meshedit_mod.wireframe_edges(
+            self._geometry_for(obj))
+        entry = None
+        if edges:
+            verts = []
+            for a, b in edges:
+                verts += [*points[a], *WIREFRAME_COLOR,
+                          *points[b], *WIREFRAME_COLOR]
+            entry = _line_vao(self._gl, verts)
+        self._wireframes[obj["id"]] = (key, entry)
         return entry
 
     def _ensure_texture(self, name, base_color, params=None, layout=None):
@@ -1324,11 +1425,15 @@ class Viewport(QOpenGLWidget):
             self._target_size = (max(1, self.width()),
                                  max(1, self.height()))
         # Shadow pass first (T5): the scene from the key light into
-        # the depth map. It runs on every paint, which is also every
-        # scene change — Qt only repaints when something asked for
-        # one — and it costs one more draw of the scene's triangles.
+        # the depth map. It runs on every Shaded paint, which is
+        # also every scene change — Qt only repaints when something
+        # asked for one — and it costs one more draw of the scene's
+        # triangles. The modelling modes (SHD) read no shadow map,
+        # so they skip the pass outright; that is most of why they
+        # are fast on a heavy scene.
         light_space = None
-        if self._scene and self._shadow_fbo is not None:
+        if self._scene and self._shadow_fbo is not None \
+                and self._effective_shading_mode() == "shaded":
             light_space = self._light_space_matrix()
             self._render_shadow_map(gl, light_space)
         gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
@@ -1381,6 +1486,32 @@ class Viewport(QOpenGLWidget):
         if avg_ms <= 0:
             return None, avg_ms, n
         return 1000.0 / avg_ms, avg_ms, n
+
+    # -- shading modes (SHD) ---------------------------------------------
+    @property
+    def shading_mode(self):
+        """The viewport shading mode: "wireframe", "solid",
+        "shaded", or "matcap". Session view state — it is never
+        written into the scene and never remembered across
+        launches, so every launch starts Shaded."""
+        return self._shading_mode
+
+    def set_shading_mode(self, mode):
+        """Switch the viewport shading mode and repaint. View state
+        only: no scene change, no undo step, no unsaved mark — the
+        window's picker and Z shortcut land here."""
+        if mode not in SHADING_MODES:
+            raise ValueError(
+                "unknown shading mode %r (expected one of %s)"
+                % (mode, ", ".join(SHADING_MODES)))
+        self._shading_mode = mode
+        self.update()
+
+    def _effective_shading_mode(self):
+        # An export override (full_quality) is full Shaded quality,
+        # whatever the viewport is showing: a render is the scene,
+        # not the modelling view of it.
+        return "shaded" if self._quality_override else self._shading_mode
 
     @property
     def quality_mode(self):
@@ -1498,8 +1629,13 @@ class Viewport(QOpenGLWidget):
     def full_quality(self):
         """Force full quality (level 0) for the duration: exports
         render at full quality even when the tuner has stepped
-        down. Re-entrant — nested uses share one override, so an
-        export loop and its per-frame grab can both hold it. The
+        down. SHD: the override forces the Shaded mode too (see
+        _effective_shading_mode), so a wireframe, solid, or matcap
+        viewport still exports the full material render; the
+        viewport's own mode is untouched and returns with the next
+        interactive paint. Re-entrant — nested uses share one
+        override, so an export loop and its per-frame grab can both
+        hold it. The
         tuner does not count paints while the override is active
         (an export is a batch render, not interactive load), and
         its streaks restart when the override lifts."""
@@ -1886,7 +2022,89 @@ class Viewport(QOpenGLWidget):
                               sampled["scale"])
 
     def _draw_objects(self, gl, proj, view, light_space):
+        """Draw the scene's objects in the effective shading mode
+        (SHD). Shaded is the full material pass, byte for byte the
+        draw that was here before the modes existed; Wireframe
+        draws the cached edge buffers; Solid and Matcap share the
+        cheap shader. Hidden objects draw in no mode, and the
+        grid, particles, selection, edit overlay, and gizmo around
+        this call are the same in every mode."""
         self._prune_vbos()
+        mode = self._effective_shading_mode()
+        if mode == "wireframe":
+            self._draw_objects_wireframe(gl, proj, view)
+        elif mode in ("solid", "matcap"):
+            self._draw_objects_simple(gl, proj, view, mode)
+        else:
+            self._draw_objects_shaded(gl, proj, view, light_space)
+
+    def _draw_objects_wireframe(self, gl, proj, view):
+        """Every visible mesh's real unique edges (SHD), through
+        the lines program over the cached per-object buffers.
+        Depth test stays on, but no faces are written, so the far
+        side's edges show through the near side — the modelling
+        view, not a hidden-line render. An emitter draws its small
+        marker box like any other mesh; a mesh with no edges draws
+        nothing."""
+        prog = self._programs["lines"]
+        prog.bind()
+        prog.setUniformValue("uProj", proj)
+        prog.setUniformValue("uView", view)
+        _set_scalar(gl, prog, "uAlpha", 1.0)
+        _set_scalar(gl, prog, "uPointSize", 1.0)
+        for obj in self._scene["objects"]:
+            if obj.get("visible", True) is False:
+                continue
+            entry = self._ensure_wireframe(obj)
+            if entry is None:
+                continue
+            model = self._model_matrix(obj)
+            prog.setUniformValue(
+                "uModel",
+                QtGui.QMatrix4x4(*[v for row in model for v in row]))
+            vao, _buf, count = entry
+            vao.bind()
+            gl.glDrawArrays(GL_LINES, 0, count)
+            vao.release()
+        prog.release()
+
+    def _draw_objects_simple(self, gl, proj, view, mode):
+        """Solid or Matcap (SHD): one cheap program over the same
+        object VAOs the shaded pass built, so switching modes
+        rebuilds no geometry. No texture is bound, no scene light
+        or shadow map is read. Solid keeps the base colour (the
+        hover preview's override included, so a colour preview
+        still answers in Solid); Matcap ignores it in the shader.
+        """
+        prog = self._programs["solid_matcap"]
+        prog.bind()
+        prog.setUniformValue("uProj", proj)
+        prog.setUniformValue("uView", view)
+        _set_scalar(gl, prog, "uMode", 1 if mode == "matcap" else 0)
+        for obj in self._scene["objects"]:
+            if obj.get("visible", True) is False:
+                continue
+            _buf, vao, _ibo, count, indexed, _key = self._ensure_vbo(obj)
+            mat = obj.get("material", {})
+            if (self._material_preview is not None
+                    and obj.get("id") == self._material_preview[0]):
+                mat = {**mat, **self._material_preview[1]}
+            r, g, b = hex_to_rgb(mat.get("base_color", "#b0b0b0"))
+            model = self._model_matrix(obj)
+            qm = QtGui.QMatrix4x4(*[v for row in model for v in row])
+            prog.setUniformValue("uModel", qm)
+            prog.setUniformValue("uNormalMatrix", qm.normalMatrix())
+            prog.setUniformValue("uBaseColor", QtGui.QVector3D(r, g, b))
+            vao.bind()
+            if indexed:
+                gl.glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_INT,
+                                  shiboken6.VoidPtr(0))
+            else:
+                gl.glDrawArrays(GL_TRIANGLES, 0, count)
+            vao.release()
+        prog.release()
+
+    def _draw_objects_shaded(self, gl, proj, view, light_space):
         prog = self._programs["pbr_lite"]
         prog.bind()
         prog.setUniformValue("uProj", proj)

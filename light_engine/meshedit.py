@@ -348,3 +348,29 @@ def box_select(topology, projected, mode, left, top, right, bottom):
         if x0 <= x <= x1 and y0 <= y <= y1:
             selected.add(i)
     return selected
+
+
+def wireframe_edges(mesh):
+    """(vertex positions, unique undirected edges) for one triangle
+    mesh, indexed or soup (SHD).
+
+    This is the editable topology's own derivation, reused: exact
+    stored positions are one vertex, so a box corner split across
+    render vertices for its UV and normal seams is still one corner
+    here, and an edge shared by two triangles appears once. The
+    triangle diagonals stay — they are real edges of the stored
+    triangles, and hiding them would lie about the mesh. A soup
+    (a flat primitive) gets the identity index list its triangles
+    already imply. No vertex, triangle, or edge cap: a dense mesh
+    costs what it costs once, and the viewport caches the buffer.
+    A trailing partial triangle, if a corrupt caller hands one in,
+    is left out rather than crashing a paint.
+    """
+    positions = mesh.get("positions") or []
+    indices = mesh.get("indices")
+    if indices is None:
+        indices = list(range(len(positions) // 3))
+    indices = list(indices[:len(indices) - len(indices) % 3])
+    topology = MeshTopology({"positions": positions,
+                             "indices": indices})
+    return topology.vertex_positions, topology.edges

@@ -45,7 +45,7 @@ run "A2 headless" \
   test_light_engine.MaterialLayoutsTests \
   test_light_engine.MaterialWearTests \
   test_light_engine.UpdaterTests test_light_engine.PackTests \
-  test_light_engine.MeshEditTests
+  test_light_engine.MeshEditTests test_light_engine.ShadingModeTests
 run "B2 headless" \
   test_light_engine.ObjImportTests test_light_engine.GlbImportTests \
   test_light_engine.ObjExportTests test_light_engine.GlbExportTests \
@@ -130,6 +130,14 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
     test_light_engine.QtMeshEditTests.test_imported_mesh_edit_save_reload_original_unchanged \
     test_light_engine.QtMeshEditTests.test_overlay_draws_selection \
     test_light_engine.QtMeshEditTests.test_corrupt_missing_emitter_and_no_selection_harmless
+  run "C33a QtShadingMode first 3" \
+    test_light_engine.QtShadingModeTests.test_default_shaded_picker_z_and_no_scene_change \
+    test_light_engine.QtShadingModeTests.test_each_mode_renders_and_wireframe_shows_real_edges \
+    test_light_engine.QtShadingModeTests.test_solid_ignores_texture_and_matcap_reads_normals
+  run "C33b QtShadingMode remaining 3" \
+    test_light_engine.QtShadingModeTests.test_edit_overlay_and_picking_in_every_mode \
+    test_light_engine.QtShadingModeTests.test_exports_and_still_stay_full_shaded \
+    test_light_engine.QtShadingModeTests.test_particles_emitters_hidden_and_empty_meshes
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

@@ -38,7 +38,7 @@ from .textures import (FAMILIES, LAYOUT_DISPLAY, STYLES,
                        layouts_for_style, merged_layout_size,
                        merged_params, merged_wear, resolve_layout,
                        spacing_to_count, style_look, style_params)
-from .viewport import Viewport
+from .viewport import SHADING_MODES, Viewport
 from .wheel import Wheel, WheelSlice
 
 SOFT_TRI_BUDGET = 100000
@@ -1516,6 +1516,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 ("2", lambda: self._set_element_mode("edge")),
                 ("3", lambda: self._set_element_mode("face")),
                 ("B", self._toggle_box_select),
+                # SHD: Z steps the viewport shading mode. Same pane
+                # context as the rest, so it never fires while a
+                # name or a number is being typed, and Ctrl+Z stays
+                # Undo — a plain Z is a different sequence.
+                ("Z", self._cycle_shading_mode),
                 ("X", self._delete_edit_selection),
                 ("Delete", self._delete_edit_selection)):
             shortcut = QtGui.QShortcut(QtGui.QKeySequence(key), pane)
@@ -1570,6 +1575,32 @@ class MainWindow(QtWidgets.QMainWindow):
         frame_btn = QtWidgets.QPushButton("Frame")
         frame_btn.clicked.connect(self._viewport.frame)
         cam_row.addWidget(frame_btn)
+        # Viewport shading (SHD): one picker in the camera row,
+        # under the viewport it changes. It lives here, not in the
+        # gizmo row above, on purpose: that row already sets the
+        # centre pane's minimum width, and one more control there
+        # would push the window's minimum past a remembered 900 px
+        # geometry. This row has the room. Shaded is picked at
+        # launch, always; the mode is session view state, never
+        # scene data and never remembered.
+        self._shading_combo = QtWidgets.QComboBox()
+        for mode, label in (("wireframe", "Wireframe"),
+                            ("solid", "Solid"),
+                            ("shaded", "Shaded"),
+                            ("matcap", "Matcap")):
+            self._shading_combo.addItem(label, mode)
+        self._shading_combo.setCurrentIndex(
+            self._shading_combo.findData("shaded"))
+        self._shading_combo.setToolTip(
+            "How the viewport draws the scene. Wireframe shows the "
+            "mesh edges, Solid is fast flat colour, Shaded is the "
+            "full materials, Matcap is studio light for reading "
+            "form. Press Z to step through them. Renders and "
+            "exports always use Shaded.")
+        self._shading_combo.currentIndexChanged.connect(
+            lambda _index: self._set_shading_mode(
+                self._shading_combo.currentData()))
+        cam_row.addWidget(self._shading_combo)
         self._camera_combo = QtWidgets.QComboBox()
         self._camera_combo.currentIndexChanged.connect(self._on_camera_chosen)
         cam_row.addWidget(self._camera_combo, 1)
@@ -2597,6 +2628,28 @@ class MainWindow(QtWidgets.QMainWindow):
         the buttons here cannot re-enter this method."""
         self._viewport.set_gizmo_mode(mode)
         self._gizmo_buttons[mode].setChecked(True)
+
+    def _set_shading_mode(self, mode):
+        """Switch the viewport shading mode (SHD) from the picker
+        or the Z shortcut. The viewport owns the mode; the picker
+        just reflects it. View state only — no undo step, no
+        unsaved mark, nothing written into the scene."""
+        self._viewport.set_shading_mode(mode)
+        index = self._shading_combo.findData(mode)
+        if index >= 0 and index != self._shading_combo.currentIndex():
+            self._shading_combo.blockSignals(True)
+            self._shading_combo.setCurrentIndex(index)
+            self._shading_combo.blockSignals(False)
+        self.statusBar().showMessage(
+            "%s view" % self._shading_combo.currentText())
+
+    def _cycle_shading_mode(self):
+        """Z (SHD): the next shading mode in the picker's order,
+        wrapping around."""
+        modes = list(SHADING_MODES)
+        self._set_shading_mode(
+            modes[(modes.index(self._viewport.shading_mode) + 1)
+                  % len(modes)])
 
     # -- mesh edit mode (M1) -------------------------------------------
     def _sync_edit_controls(self):
@@ -3969,9 +4022,15 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         if not path.endswith(".png"):
             path += ".png"
-        self._viewport.update()
-        QtWidgets.QApplication.processEvents()
-        image = self._viewport.grabFramebuffer()
+        # A render is full Shaded quality (SHD), whatever mode the
+        # viewport is modelling in and whatever level the tuner
+        # sits at. The gizmo and selection box stay, as they always
+        # have in the still — only the shading is forced.
+        with self._viewport.full_quality():
+            self._viewport.update()
+            QtWidgets.QApplication.processEvents()
+            QtCore.QCoreApplication.sendPostedEvents()
+            image = self._viewport.grabFramebuffer()
         if image.save(path):
             self.statusBar().showMessage(f"Rendered {os.path.basename(path)}")
         else:
@@ -3983,10 +4042,10 @@ class MainWindow(QtWidgets.QMainWindow):
         and by the verification script. The gizmo never appears in a
         render (T12): it is interactive-viewport only, so it is
         suppressed for the grab and restored after — even if the
-        save fails. (Render still, the File-menu still, grabs the
-        live viewport as-is including the gizmo, the same way it
-        already includes the selection box: what you see is what
-        you get there. Only the frame-export path suppresses it.)"""
+        save fails. (Render still, the File-menu still, keeps the
+        gizmo, the same way it already includes the selection box;
+        only the frame-export path suppresses it. Both render full
+        Shaded quality whatever the viewport mode is, SHD.)"""
         self.set_frame(frame)
         self._viewport.set_gizmo_suppressed(True)
         try:
