@@ -68,16 +68,29 @@ every render and export is full Shaded quality whatever the
 viewport is showing.
 
 Image PBR maps (TX): the shaded pass also binds a material's seven
-image maps (image_maps.py) on texture units 2-8, loaded with QImage
-and cached by path, file stamp, quality bucket, and colour/data kind.
+image maps (image_maps.py) on texture units 2-8, loaded with QImage.
 Level 0 and every export upload the original pixels; lower quality
 rungs upload a downscaled copy and the file on disk is never touched.
 A missing or unreadable image draws a magenta/black checker in that
 role and lands in map_warnings() in plain words — visible, named,
-never a crash and never a silent grey. Base level only, linear
-filtering, repeat wrapping: mipmaps, anisotropy, and a disk cache are
-TX2's, not quietly half-done here. Solid, Matcap, and Wireframe read
-no maps at all.
+never a crash and never a silent grey. Solid, Matcap, and Wireframe
+read no maps at all.
+
+Textures whole (TX2, texture_cache.py): every real texture — image
+map and procedural style alike — uploads with its full mipmap chain
+and the anisotropic filtering the card really offers (its measured
+maximum at full quality, less down the ladder, none where the
+extension is absent), so a floor at an angle stays readable instead
+of shimmering. Uploads cache on the card by content — one picture
+serving two roles or sitting in two folders is one texture, because
+the shader, not the upload, decides colour against data — and
+upload-ready copies cache on disk under the user's cache folder, so
+a big map is decoded and a style is baked once, not once a launch.
+A paint checks one file stamp a map and hashes only what changed.
+Procedural styles bake at the quality ladder's size (256 at full)
+with generated normal and roughness detail on units 9-10, overridden
+role by role by the user's own maps. texture_cache_stats() is the
+measured cost, mipmaps included, the Image maps dialog shows.
 
 Units are cm, z-up.
 """
@@ -106,6 +119,7 @@ from . import meshedit as meshedit_mod
 from . import particles as particles_mod
 from . import shaders as shader_mod
 from . import style as style_mod
+from . import texture_cache as texture_cache_mod
 from .geometry import (GIZMO_MIN_SCALE, GIZMO_MODES, GIZMO_MOVE_TIP,
                        GIZMO_PICK_TOLERANCE, GIZMO_RING_RADIUS,
                        GIZMO_SCALE_CUBE_CENTER, GIZMO_SCALE_CUBE_HALF,
@@ -116,10 +130,13 @@ from .geometry import (GIZMO_MIN_SCALE, GIZMO_MODES, GIZMO_MOVE_TIP,
                        ray_vs_plane, ray_vs_ring, tessellate,
                        tessellate_indexed)
 from .scene import default_smooth_shading, hex_to_rgb
-from .textures import (build_qimage, layout_affects_bake,
-                       layout_shader_mode, merged_layout_size,
-                       merged_params, resolve_layout, resolve_style,
-                       wear_uniforms)
+from .textures import (build_procedural_qimages,
+                       detail_profile, layout_affects_bake,
+                       layout_shader_mode,
+                       merged_layout_size, merged_params,
+                       pattern_grid, procedural_size_for_quality,
+                       resolve_layout,
+                       resolve_style, wear_uniforms)
 
 # GL enum values (kept numeric, as in the Bench pattern, so the calls read
 # the same as the OpenGL docs). Core profile only — no fixed-function
@@ -162,6 +179,10 @@ GL_FRAMEBUFFER_COMPLETE = 0x8CD5
 GL_NONE = 0x0
 GL_POLYGON_OFFSET_FILL = 0x8037
 GL_MAX_TEXTURE_SIZE = 0x0D33
+# Anisotropic filtering (TX2): the extension's own ceiling query.
+# Only asked when the context names the extension, so a card without
+# it is never handed an enum it does not know.
+GL_MAX_TEXTURE_MAX_ANISOTROPY = 0x84FF
 
 # Image maps (TX): texture units 2-8, one per role in MAP_ROLES order
 # — the procedural texture keeps unit 0 and the shadow map unit 1, so
@@ -178,6 +199,10 @@ MAP_FLAG_UNIFORMS = {
     "roughness": "uHasRoughnessMap", "metalness": "uHasMetalnessMap",
     "ao": "uHasAOMap", "alpha": "uHasAlphaMap",
     "emissive": "uHasEmissiveMap"}
+# Generated procedural detail (TX2): units 9 and 10, after the image
+# maps, so nothing that already worked moves.
+PROCEDURAL_NORMAL_UNIT = 9
+PROCEDURAL_ROUGHNESS_UNIT = 10
 
 # Interleaved object VBO layout: position (3) + normal (3) + uv (2).
 VERTEX_STRIDE = 32
@@ -440,23 +465,51 @@ class Viewport(QOpenGLWidget):
         # Mesh objects are indexed by definition (T7, via _is_indexed)
         # and never need this hook.
         self._indexed = set()
-        self._textures = {}  # (texture name, base color, params, bond) -> QOpenGLTexture
-        # Image maps (TX): _map_textures caches one uploaded texture
-        # per (resolved path, file stamp, quality bucket, colour/data
-        # kind) — the stamp means an image edited on disk reloads on
-        # the next paint, the bucket means each quality rung keeps its
-        # own copy, and the kind means one file can serve as a colour
-        # map and a data map without the two ever being confused.
-        # Each entry is the dict _ensure_map_texture builds (texture,
-        # measured bytes, problem, sizes). _map_placeholder is the one
+        # Procedural styles (TX2): _textures caches one baked style
+        # per (texture name, base color, merged params, bond, bake
+        # size) — the entry dict _ensure_procedural builds (colour
+        # texture, measured bytes, mip levels, filtering, where the
+        # bake came from). _procedural_details caches the generated
+        # normal + roughness pair per (name, params, bond, size),
+        # without the colour: the relief of oak does not change with
+        # the stain on it, so every colour of a style shares one
+        # pair on the card. _procedural_detail_enabled is a test and
+        # diagnosis hook, not a setting — False draws the styles
+        # flat, the way TX did, so a probe can measure the relief
+        # against its absence.
+        self._textures = {}
+        self._procedural_details = {}
+        self._procedural_detail_enabled = True
+        # Image maps (TX, TX2): _map_textures caches one uploaded
+        # texture per (resolved path, file stamp, quality bucket) —
+        # the stamp (texture_cache.file_stamp) means an image edited
+        # on disk reloads on the next paint, and the bucket means
+        # each quality rung keeps its own copy. Colour against data
+        # is not in the key: the uploaded bytes are the same either
+        # way and the shader decodes, so one picture serving as a
+        # colour map and a data map is one texture. _map_content
+        # carries that further, (content hash, bucket, hardware
+        # limit) to the same entry, so the same picture in two
+        # folders uploads once; the path dict then aliases it, which
+        # is why the memory maths counts distinct entries. Each
+        # entry is the dict _ensure_map_texture builds (texture,
+        # measured bytes with mipmaps, problem, sizes, filtering,
+        # where the upload came from). _map_placeholder is the one
         # shared magenta/black checker every missing or unreadable
         # image draws as. _map_warnings is the plain-words list from
-        # the last shaded draw. _gl_max_texture_size is the hardware's
-        # own limit, asked once with a context current.
+        # the last shaded draw. _gl_max_texture_size and
+        # _gl_max_anisotropy are the hardware's own numbers, asked
+        # once with a context current. _texture_cache_dir overrides
+        # the disk cache's folder when it is not None ("" turns the
+        # disk cache off); None means the environment or the user's
+        # cache folder, resolved when asked.
         self._map_textures = {}
+        self._map_content = {}
         self._map_placeholder = None
         self._map_warnings = []
         self._gl_max_texture_size = None
+        self._gl_max_anisotropy = None
+        self._texture_cache_dir = None
         # Hover-preview (UI12): (object id, material overrides) or
         # None. While set, that one object renders with the
         # overrides instead of its stored material; the scene is
@@ -801,11 +854,13 @@ class Viewport(QOpenGLWidget):
         for _key, entry in self._wireframes.values():
             self._destroy_wireframe(entry)
         self._wireframes = {}
-        # A new scene drops the old scene's image maps too (TX): the
-        # context is current here, and a long session must not hold
-        # every texture it ever opened. The mtime-keyed cache rebuilds
-        # what the new scene actually uses on its first paint.
+        # A new scene drops the old scene's textures too (TX, TX2):
+        # the context is current here, and a long session must not
+        # hold every texture it ever opened. What the new scene
+        # actually uses comes back on its first paint, from the disk
+        # cache where it can, so dropping the card copies is cheap.
         self._destroy_map_textures()
+        self._destroy_procedural_textures()
         if made_current:
             try:
                 self.doneCurrent()
@@ -1329,12 +1384,7 @@ class Viewport(QOpenGLWidget):
                 pass
             self._particle_vbo = None
         self._particle_count = 0
-        for tex in self._textures.values():
-            try:
-                tex.destroy()
-            except Exception:
-                pass
-        self._textures = {}
+        self._destroy_procedural_textures()
         self._destroy_map_textures()
         if self._shadow_fbo is not None:
             try:
@@ -1492,35 +1542,232 @@ class Viewport(QOpenGLWidget):
         self._wireframes[obj["id"]] = (key, entry)
         return entry
 
-    def _ensure_texture(self, name, base_color, params=None, layout=None):
-        # The cache key includes the merged params (PO2): a knob
-        # change bakes a new texture instead of reusing the old
-        # one. Merged (defaults + overrides), so "no params" and
-        # "params equal to the defaults" share one entry — and
-        # the key is built from the same merge the bake uses, so
-        # the two can never disagree. Each distinct param set
-        # costs one 128x128 texture (~64 KB); the cache is
-        # cleared on set_scene, so a long session stays small.
-        # PO4: the key also carries the brick bond — the layout
-        # changes the baked tile for brick only (other styles lay
-        # out in the shader), so the bond is None for every other
-        # style and those keys are unchanged apart from the extra
-        # element. A bond change bakes a new texture; a shader
-        # layout change needs no bake at all.
-        merged = merged_params(name, params)
-        bond = layout if layout_affects_bake(name) else None
-        key = (name, base_color, tuple(sorted(merged.items())), bond)
-        tex = self._textures.get(key)
-        if tex is not None:
-            return tex
-        img = build_qimage(name, hex_to_rgb(base_color), size=128,
-                           params=merged, layout=bond)
+    # -- textures whole (TX2) -------------------------------------------
+    def _quality_level_now(self):
+        """The ladder rung this paint is really on: 0 while an export
+        override forces full quality, else the tuner's level."""
+        return 0 if self._quality_override else self._quality_level
+
+    def _cache_folder(self):
+        """The disk texture cache's folder, or None when it is off:
+        this viewport's own override first, then the environment or
+        the user's cache folder (texture_cache.texture_cache_dir)."""
+        return texture_cache_mod.texture_cache_dir(
+            self._texture_cache_dir)
+
+    def _hardware_anisotropy(self):
+        """The card's own anisotropic-filtering maximum, asked once
+        with a context current: the extension's measured ceiling
+        where the context names the extension, an honest 1.0 (none)
+        where it does not. None before there is a context to ask, so
+        an early stats call never caches a guess as the hardware."""
+        if self._gl_max_anisotropy is not None:
+            return self._gl_max_anisotropy
+        context = self.context()
+        if self._gl is None or context is None:
+            return None
+        # The stats can be asked from the dialog, with no context
+        # current — a GL query then answers 0, which must never be
+        # cached as the hardware. Make this viewport's context
+        # current for the one query when it is not already.
+        made_current = False
+        if QtGui.QOpenGLContext.currentContext() is not context:
+            try:
+                self.makeCurrent()
+                made_current = True
+            except Exception:
+                return None
+        value = 1.0
+        try:
+            if context.hasExtension(
+                    b"GL_EXT_texture_filter_anisotropic") \
+                    or context.hasExtension(
+                        b"GL_ARB_texture_filter_anisotropic"):
+                measured = float(self._gl.glGetFloatv(
+                    GL_MAX_TEXTURE_MAX_ANISOTROPY))
+                if measured >= 1.0:
+                    value = measured
+        except Exception:
+            value = 1.0
+        finally:
+            if made_current:
+                try:
+                    self.doneCurrent()
+                except Exception:
+                    pass
+        self._gl_max_anisotropy = value
+        return value
+
+    def _upload_texture(self, img, level):
+        """One real texture onto the card (TX2): the full mipmap
+        chain QOpenGLTexture generates from the image, trilinear
+        minification, repeat wrapping, and the anisotropic filtering
+        this quality rung asks for, clamped by the card's measured
+        maximum. Returns (texture, anisotropy really set) — read
+        back from the texture, so the stats say what the driver
+        took, not what was asked for."""
         tex = QOpenGLTexture(img)
         tex.setMinificationFilter(QOpenGLTexture.LinearMipMapLinear)
         tex.setMagnificationFilter(QOpenGLTexture.Linear)
         tex.setWrapMode(QOpenGLTexture.Repeat)
-        self._textures[key] = tex
-        return tex
+        wanted = texture_cache_mod.anisotropy_for_quality(
+            level, self._hardware_anisotropy())
+        if wanted > 1.0:
+            tex.setMaximumAnisotropy(wanted)
+        return tex, float(tex.maximumAnisotropy())
+
+    def _destroy_procedural_textures(self):
+        """Destroy every baked style and generated detail pair.
+        Caller must have the GL context current, as with
+        _destroy_entry. Detail pairs are shared between colours, so
+        each texture object is destroyed once."""
+        seen = set()
+        textures = [entry["texture"]
+                    for entry in self._textures.values()]
+        for detail in self._procedural_details.values():
+            textures.append(detail["normal_texture"])
+            textures.append(detail["roughness_texture"])
+        for tex in textures:
+            if tex is None or id(tex) in seen:
+                continue
+            seen.add(id(tex))
+            try:
+                tex.destroy()
+            except Exception:
+                pass
+        self._textures = {}
+        self._procedural_details = {}
+
+    def _ensure_procedural(self, name, base_color, params=None,
+                           layout=None):
+        """The baked style entry for one material (TX2): colour,
+        generated normal, and generated roughness, at the quality
+        ladder's size, cached on the card and on disk.
+
+        The card key includes the merged params (PO2): a knob change
+        bakes a new texture instead of reusing the old one, and the
+        key is built from the same merge the bake uses, so the two
+        can never disagree. It also carries the brick bond (PO4 —
+        the layout changes the baked tile for brick only) and the
+        bake size, so each quality rung keeps its own copy and an
+        export's 256 never evicts the draft view's 64. The detail
+        pair is keyed without the colour and shared: oak's relief
+        does not change with the stain on it.
+
+        On disk the three images are separate cache files keyed by
+        everything the bake read (the colour image by the colour
+        too), so a style baked last launch — or the same style in a
+        new colour, whose detail is already there — loads instead of
+        baking. Anything missing bakes the style whole from one
+        pattern grid and stores what was missing; a corrupt cache
+        file reads as missing, and an unwritable cache is just a
+        slower launch. The entry says where it came from
+        ("hit", "partial", "miss", or "off") and what the bake cost
+        when there was one."""
+        merged = merged_params(name, params)
+        bond = layout if layout_affects_bake(name) else None
+        level = self._quality_level_now()
+        size = procedural_size_for_quality(level)
+        params_key = tuple(sorted(merged.items()))
+        key = (name, base_color, params_key, bond, size)
+        entry = self._textures.get(key)
+        if entry is not None:
+            return entry
+        style = resolve_style(name)
+        detail_key = (style, params_key, bond, size)
+        detail = self._procedural_details.get(detail_key)
+        folder = self._cache_folder()
+        wanted = ["color"] if detail is not None \
+            else ["color", "normal", "roughness"]
+        # The detail keys carry the style's detail profile too, so
+        # retuning the relief in a later version orphans the old
+        # bakes instead of serving them stale.
+        disk_keys = {
+            kind: texture_cache_mod.cache_key(
+                ["procedural", kind, style, merged, bond, size]
+                + ([base_color] if kind == "color"
+                   else [list(detail_profile(style))]))
+            for kind in wanted}
+        images = {}
+        hits = 0
+        for kind in wanted:
+            cached = texture_cache_mod.read_cached_image(
+                folder, disk_keys[kind])
+            if cached is not None and cached[0].width() == size \
+                    and cached[0].height() == size:
+                images[kind] = cached[0]
+                hits += 1
+        bake_seconds = 0.0
+        grid = detail.get("_grid") if detail is not None else None
+        if len(images) < len(wanted):
+            started = time.perf_counter()
+            if grid is None:
+                grid = pattern_grid(name, size, params=merged,
+                                    layout=bond)
+            missing = [kind for kind in wanted if kind not in images]
+            baked = build_procedural_qimages(
+                name, hex_to_rgb(base_color), size=size,
+                params=merged, layout=bond, grid=grid, kinds=missing)
+            bake_seconds = time.perf_counter() - started
+            for kind in missing:
+                images[kind] = baked[kind]
+                texture_cache_mod.write_cached_image(
+                    folder, disk_keys[kind], baked[kind])
+        if folder is None:
+            disk_cache = "off"
+        elif hits == len(wanted):
+            disk_cache = "hit"
+        elif hits:
+            disk_cache = "partial"
+        else:
+            disk_cache = "miss"
+        if detail is None:
+            normal, anisotropy = self._upload_texture(
+                images["normal"], level)
+            roughness, _same = self._upload_texture(
+                images["roughness"], level)
+            detail = {
+                "normal_texture": normal,
+                "roughness_texture": roughness,
+                "bytes": 2 * texture_cache_mod.gpu_texture_bytes(
+                    size, size),
+                "size": size,
+                "mip_levels": int(normal.mipLevels()),
+                "anisotropy": anisotropy,
+                # The scene's one pattern grid for this style, when a
+                # bake ran: the next colour of the style multiplies
+                # it instead of running the pattern again. Dropped
+                # with the detail pair on a scene change.
+                "_grid": grid,
+            }
+            self._procedural_details[detail_key] = detail
+        elif grid is not None:
+            detail["_grid"] = grid
+        tex, anisotropy = self._upload_texture(images["color"], level)
+        color_bytes = texture_cache_mod.gpu_texture_bytes(size, size)
+        entry = {
+            "texture": tex,
+            "normal_texture": detail["normal_texture"],
+            "roughness_texture": detail["roughness_texture"],
+            "detail": detail,
+            "bytes": color_bytes,
+            "color_bytes": color_bytes,
+            "detail_bytes": detail["bytes"],
+            "size": size,
+            "mip_levels": int(tex.mipLevels()),
+            "mipmaps": True,
+            "anisotropy": anisotropy,
+            "disk_cache": disk_cache,
+            "bake_seconds": bake_seconds,
+        }
+        self._textures[key] = entry
+        return entry
+
+    def _ensure_texture(self, name, base_color, params=None, layout=None):
+        """The style's colour texture alone — _ensure_procedural is
+        the whole entry, detail included."""
+        return self._ensure_procedural(
+            name, base_color, params, layout)["texture"]
 
     # -- image maps (TX) -------------------------------------------------
     def map_warnings(self):
@@ -1530,22 +1777,81 @@ class Viewport(QOpenGLWidget):
         clean. The window shows these; nothing here refuses to draw."""
         return list(self._map_warnings)
 
+    def _distinct_map_entries(self):
+        """The uploaded image-map entries once each: the path cache
+        aliases one entry under every path and role its picture
+        serves, and the card holds it once."""
+        seen = {}
+        for entry in self._map_textures.values():
+            seen[id(entry)] = entry
+        return list(seen.values())
+
     def map_memory_bytes(self):
         """Measured graphics memory the uploaded image maps hold right
-        now: RGBA bytes of every cached upload (each quality bucket
-        counted, because each is really on the card), plus the shared
-        checker when it exists. Not file sizes — a small PNG can
-        decode to a huge image, and this is the number that matters."""
-        total = sum(entry["bytes"] for entry in self._map_textures.values())
+        now: every distinct cached upload with its whole mipmap
+        chain (TX2 — each quality bucket counted, because each is
+        really on the card; one picture under two paths counted
+        once, because it is there once), plus the shared checker
+        when it exists. Not file sizes — a small PNG can decode to a
+        huge image, and this is the number that matters."""
+        total = sum(entry["bytes"]
+                    for entry in self._distinct_map_entries())
         if self._map_placeholder is not None:
-            total += image_maps_mod.map_memory_bytes(64, 64)
+            total += texture_cache_mod.gpu_texture_bytes(
+                64, 64, mipmaps=False)
         return total
+
+    def texture_cache_stats(self):
+        """The measured texture cost, whole (TX2): what the card
+        holds (image maps, procedural styles with their generated
+        detail, mipmaps in every number), what the disk cache holds
+        and where, and the filtering really in force. The Image maps
+        dialog shows this in plain words; nothing here is a cap or a
+        budget, only the measured size of what the user has."""
+        folder = self._cache_folder()
+        disk = texture_cache_mod.cache_stats(folder)
+        image_bytes = self.map_memory_bytes()
+        procedural_bytes = (
+            sum(entry["color_bytes"] for entry in self._textures.values())
+            + sum(detail["bytes"]
+                  for detail in self._procedural_details.values()))
+        hardware = self._hardware_anisotropy()
+        return {
+            "cache_dir": disk["cache_dir"],
+            "disk_files": disk["disk_files"],
+            "disk_bytes": disk["disk_bytes"],
+            "gpu_bytes": image_bytes + procedural_bytes,
+            "image_gpu_bytes": image_bytes,
+            "procedural_gpu_bytes": procedural_bytes,
+            "image_textures": sum(
+                1 for entry in self._distinct_map_entries()
+                if entry["problem"] is None),
+            "procedural_textures": len(self._textures),
+            "procedural_detail_sets": len(self._procedural_details),
+            "mipmaps": True,
+            "anisotropy_max": hardware,
+            "anisotropy": (
+                texture_cache_mod.anisotropy_for_quality(
+                    self._quality_level_now(), hardware)
+                if hardware is not None else None),
+        }
+
+    def clear_texture_cache(self):
+        """Delete the disk cache's own files and return what went
+        ({"removed_files", "removed_bytes", "cache_dir"}). The
+        card copies stay — the scene on screen does not flicker or
+        rebake — and the user's original images were never in the
+        cache. Copies are made again as they are needed."""
+        folder = self._cache_folder()
+        removed = texture_cache_mod.clear_cache(folder)
+        removed["cache_dir"] = folder
+        return removed
 
     def _destroy_map_textures(self):
         """Destroy every uploaded image map and the checker. Caller
         must have the GL context current, as with _destroy_entry.
-        Entries can share the checker, so each texture object is
-        destroyed once."""
+        Entries can share the checker, and one entry can sit under
+        several paths, so each texture object is destroyed once."""
         seen = set()
         textures = [entry["texture"]
                     for entry in self._map_textures.values()]
@@ -1559,6 +1865,7 @@ class Viewport(QOpenGLWidget):
             except Exception:
                 pass
         self._map_textures = {}
+        self._map_content = {}
         self._map_placeholder = None
         self._map_warnings = []
 
@@ -1568,8 +1875,9 @@ class Viewport(QOpenGLWidget):
         because no real material looks like it by accident. It reads
         in every role — magenta/black albedo, a hard normal swing,
         rough against smooth, lit against cut away — so a broken data
-        map is as visible as a broken colour one. Nearest filtering,
-        so the squares stay squares."""
+        map is as visible as a broken colour one. Nearest filtering
+        and no mipmaps, so the squares stay squares at any distance:
+        the one texture TX2 deliberately leaves unfiltered."""
         if self._map_placeholder is not None:
             return self._map_placeholder
         img = QtGui.QImage(64, 64, QtGui.QImage.Format_RGBA8888)
@@ -1601,11 +1909,24 @@ class Viewport(QOpenGLWidget):
         return self._gl_max_texture_size
 
     def _ensure_map_texture(self, role, stored_path):
-        """The uploaded texture entry for one map, cached by resolved
-        path + file stamp (mtime and size) + quality bucket +
-        colour/data kind. PNG and JPG load through QImage, whatever
-        else Qt reads loads the same way, and a file Qt cannot read is
-        a checker and a warning, never a crash.
+        """The uploaded texture entry for one map. PNG and JPG load
+        through QImage, whatever else Qt reads loads the same way,
+        and a file Qt cannot read is a checker and a warning, never
+        a crash.
+
+        Identity, in the order a paint pays for it (TX2). Every paint
+        stats the file: the stamp carries device, inode, size, and
+        both nanosecond times, so an edit — even one that puts the
+        modification time back at the same size, which still moves
+        the change time — is a new stamp and reloads on the next
+        paint, never a stale texture. Only a stamp the card has not
+        seen reads the file, for its SHA-256: the content hash is
+        what the card cache and the disk cache are really keyed by,
+        so one picture in two folders or two roles uploads once,
+        and an edited picture is a different cache file by
+        construction. The role itself is not in any key — the
+        uploaded bytes are the same and the shader decides colour
+        against data — it only names the warnings.
 
         Level 0 (and every export, which forces it) uploads the
         original pixels. A lower quality rung uploads a downscaled
@@ -1614,70 +1935,105 @@ class Viewport(QOpenGLWidget):
         hardware's own maximum texture size: past it the upload
         shrinks to fit and says so, because the card would refuse the
         texture outright. Nothing else caps or refuses: a huge map
-        uploads huge, with a plain warning about its memory.
-
-        Base level only with linear filtering and repeat wrapping.
-        Mipmaps, anisotropy, and a disk cache are TX2's work; a
-        minification filter that named mipmaps this upload does not
-        have would be a lie the driver answers with black."""
+        uploads huge, with a plain warning about its memory, mipmaps
+        included in that number. The decoded, sized, flipped copy
+        caches on disk by content hash, bucket, and hardware limit,
+        so the next launch skips the decode; a corrupt cache file
+        rebuilds, and an unwritable cache is just a slower launch."""
         resolved = image_maps_mod.resolve_map_path(stored_path,
                                                    self._base_path)
         try:
-            stat = os.stat(resolved)
-            stamp = (stat.st_mtime_ns, stat.st_size)
+            stamp = texture_cache_mod.file_stamp(os.stat(resolved))
         except OSError:
             stamp = None
-        level = 0 if self._quality_override else self._quality_level
+        level = self._quality_level_now()
         bucket = image_maps_mod.upload_scale_for_quality(level)
-        kind = "color" if role in image_maps_mod.COLOR_ROLES else "data"
-        key = (os.path.abspath(resolved), stamp, bucket, kind)
+        key = (os.path.abspath(resolved), stamp, bucket)
         entry = self._map_textures.get(key)
         if entry is not None:
             return entry
         entry = {"texture": None, "bytes": 0, "problem": None,
                  "original_size": None, "upload_size": None,
-                 "hardware_limited": False}
-        img = QtGui.QImage(resolved) if stamp is not None \
-            else QtGui.QImage()
-        if img.isNull():
-            entry["problem"] = "missing" if stamp is None else "unreadable"
+                 "hardware_limited": False, "mip_levels": 0,
+                 "mipmaps": False, "anisotropy": 1.0,
+                 "content_hash": None, "disk_cache": None,
+                 "disk_stored": False}
+        if stamp is None:
+            entry["problem"] = "missing"
             entry["texture"] = self._map_checker()
             self._map_textures[key] = entry
             return entry
-        img = img.convertToFormat(QtGui.QImage.Format_RGBA8888)
-        width, height = img.width(), img.height()
-        entry["original_size"] = (width, height)
-        up_w = max(1, round(width * bucket))
-        up_h = max(1, round(height * bucket))
+        try:
+            content = texture_cache_mod.sha256_file(resolved)
+        except OSError:
+            entry["problem"] = "unreadable"
+            entry["texture"] = self._map_checker()
+            self._map_textures[key] = entry
+            return entry
+        entry["content_hash"] = content
         limit = self._max_texture_size()
-        if up_w > limit or up_h > limit:
-            factor = min(limit / up_w, limit / up_h)
-            up_w = max(1, int(up_w * factor))
-            up_h = max(1, int(up_h * factor))
-            entry["hardware_limited"] = True
-        if (up_w, up_h) != (width, height):
-            img = img.scaled(up_w, up_h, QtCore.Qt.IgnoreAspectRatio,
-                             QtCore.Qt.SmoothTransformation)
-        # QImage row 0 is the top of the picture; OpenGL v=0 is the
-        # first row uploaded, and Reblend's UVs put v=0 at the bottom
-        # of a face (geometry.py: a plane's -y edge, a cylinder's low
-        # ring). Flipping here is what makes a photograph stand the
-        # right way up. The procedural textures never flip — a baked
-        # pattern has no up to get wrong.
-        img = img.mirrored(False, True)
-        tex = QOpenGLTexture(img, QOpenGLTexture.DontGenerateMipMaps)
-        tex.setMinificationFilter(QOpenGLTexture.Linear)
-        tex.setMagnificationFilter(QOpenGLTexture.Linear)
-        tex.setWrapMode(QOpenGLTexture.Repeat)
+        content_key = (content, bucket, limit)
+        shared = self._map_content.get(content_key)
+        if shared is not None:
+            self._map_textures[key] = shared
+            return shared
+        folder = self._cache_folder()
+        disk_key = texture_cache_mod.cache_key(
+            ["image", content, bucket, limit, "rgba8888-flipped"])
+        cached = texture_cache_mod.read_cached_image(folder, disk_key)
+        if cached is not None:
+            img, meta = cached
+            entry["original_size"] = meta["original_size"]
+            entry["hardware_limited"] = meta["hardware_limited"]
+            entry["disk_cache"] = "hit"
+        else:
+            img = QtGui.QImage(resolved)
+            if img.isNull():
+                entry["problem"] = "unreadable"
+                entry["texture"] = self._map_checker()
+                self._map_textures[key] = entry
+                return entry
+            img = img.convertToFormat(QtGui.QImage.Format_RGBA8888)
+            width, height = img.width(), img.height()
+            entry["original_size"] = (width, height)
+            up_w = max(1, round(width * bucket))
+            up_h = max(1, round(height * bucket))
+            if up_w > limit or up_h > limit:
+                factor = min(limit / up_w, limit / up_h)
+                up_w = max(1, int(up_w * factor))
+                up_h = max(1, int(up_h * factor))
+                entry["hardware_limited"] = True
+            if (up_w, up_h) != (width, height):
+                img = img.scaled(up_w, up_h, QtCore.Qt.IgnoreAspectRatio,
+                                 QtCore.Qt.SmoothTransformation)
+            # QImage row 0 is the top of the picture; OpenGL v=0 is
+            # the first row uploaded, and Reblend's UVs put v=0 at
+            # the bottom of a face (geometry.py: a plane's -y edge, a
+            # cylinder's low ring). Flipping here is what makes a
+            # photograph stand the right way up. The procedural
+            # textures never flip — a baked pattern has no up to get
+            # wrong, and its detail follows its own rows.
+            img = img.mirrored(False, True)
+            entry["disk_cache"] = "miss" if folder is not None else "off"
+            entry["disk_stored"] = texture_cache_mod.write_cached_image(
+                folder, disk_key, img,
+                original_size=entry["original_size"],
+                hardware_limited=entry["hardware_limited"])
+        tex, anisotropy = self._upload_texture(img, level)
         if not tex.isCreated():
             entry["problem"] = "unreadable"
             entry["texture"] = self._map_checker()
             self._map_textures[key] = entry
             return entry
         entry["texture"] = tex
-        entry["upload_size"] = (up_w, up_h)
-        entry["bytes"] = image_maps_mod.map_memory_bytes(up_w, up_h)
+        entry["upload_size"] = (img.width(), img.height())
+        entry["bytes"] = texture_cache_mod.gpu_texture_bytes(
+            img.width(), img.height())
+        entry["mip_levels"] = int(tex.mipLevels())
+        entry["mipmaps"] = True
+        entry["anisotropy"] = anisotropy
         self._map_textures[key] = entry
+        self._map_content[content_key] = entry
         return entry
 
     @staticmethod
@@ -2626,6 +2982,12 @@ class Viewport(QOpenGLWidget):
         # frame, not every frame since launch.
         for role, unit in MAP_TEXTURE_UNITS.items():
             _set_scalar(gl, prog, MAP_SAMPLER_UNIFORMS[role], unit)
+        # Generated procedural detail (TX2) on units 9-10, the same
+        # once-a-pass sampler spelling; the per-object flags decide
+        # whether anything samples them.
+        _set_scalar(gl, prog, "uProcNormal", PROCEDURAL_NORMAL_UNIT)
+        _set_scalar(gl, prog, "uProcRoughness",
+                    PROCEDURAL_ROUGHNESS_UNIT)
         map_warnings = []
         self._light_uniforms(prog)
         # Shadow map on texture unit 1 (T5); material textures stay
@@ -2701,12 +3063,35 @@ class Viewport(QOpenGLWidget):
             # one is present; every other role rides over the style.
             maps = self._bind_material_maps(gl, prog, mat, map_warnings)
             if texture and texture != "none" and "base_color" not in maps:
-                self._ensure_texture(
+                baked = self._ensure_procedural(
                     texture, mat.get("base_color", "#b0b0b0"),
-                    mat.get("params"), mat.get("layout")).bind()
+                    mat.get("params"), mat.get("layout"))
+                baked["texture"].bind()
                 _set_scalar(gl, prog, "uUseTexture", 1)
+                # The style's generated detail (TX2), role by role: a
+                # user's normal or roughness map — even a missing one
+                # standing in as the checker, which must stay visible
+                # — overrides that role, and the shader gates say the
+                # same. Set on every draw, like every other flag, so
+                # no object inherits the last one's relief.
+                gl.glActiveTexture(GL_TEXTURE0 + PROCEDURAL_NORMAL_UNIT)
+                baked["normal_texture"].bind()
+                gl.glActiveTexture(
+                    GL_TEXTURE0 + PROCEDURAL_ROUGHNESS_UNIT)
+                baked["roughness_texture"].bind()
+                gl.glActiveTexture(GL_TEXTURE0)
+                _set_scalar(
+                    gl, prog, "uUseProceduralNormal",
+                    1 if self._procedural_detail_enabled
+                    and "normal" not in maps else 0)
+                _set_scalar(
+                    gl, prog, "uUseProceduralRoughness",
+                    1 if self._procedural_detail_enabled
+                    and "roughness" not in maps else 0)
             else:
                 _set_scalar(gl, prog, "uUseTexture", 0)
+                _set_scalar(gl, prog, "uUseProceduralNormal", 0)
+                _set_scalar(gl, prog, "uUseProceduralRoughness", 0)
             vao.bind()
             if indexed:
                 # The IBO binding rides with the VAO; the offset is 0.

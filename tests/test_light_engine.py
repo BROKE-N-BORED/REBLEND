@@ -38,6 +38,8 @@ from light_engine import particles as particles_mod  # noqa: E402
 from light_engine import scene as scene_mod  # noqa: E402
 from light_engine import shaders  # noqa: E402
 from light_engine import style as style_mod  # noqa: E402
+from light_engine import texture_cache as texture_cache_mod  # noqa: E402
+from light_engine import texture_io  # noqa: E402
 from light_engine import textures  # noqa: E402
 from light_engine import updater as updater_mod  # noqa: E402
 from light_engine import video as video_mod  # noqa: E402
@@ -3038,7 +3040,7 @@ class GlbImportTests(unittest.TestCase):
                           0.0, -100.0, 0.0])
         self.assertEqual(mesh["normals"],
                          [0.0, -1.0, 0.0] * 3)
-        self.assertEqual(mesh["uvs"], [0.0, 0.0, 1.0, 0.0, 0.0, 1.0])
+        self.assertEqual(mesh["uvs"], [0.0, 1.0, 1.0, 1.0, 0.0, 0.0])
 
     def test_node_translation_and_rotation(self):
         """A node rotation about X stays about X; about Z in glTF
@@ -12075,17 +12077,16 @@ class QtMaterialParamsTests(unittest.TestCase):
         window = self._open_tavern_mug()
         self._open_wheel(window)
         self._pick_style(window, "wood_cathedral")
+        window._viewport._texture_cache_dir = ""
         calls = []
-        real_build = viewport_mod.build_qimage
+        real_build = viewport_mod.build_procedural_qimages
 
-        def counting(name, base_rgb, size=256, wood_strength=None,
-                     params=None, layout=None):
+        def counting(name, *args, **kwargs):
+            params = kwargs.get("params")
             calls.append((name, dict(params) if params else None))
-            return real_build(name, base_rgb, size=size,
-                              wood_strength=wood_strength,
-                              params=params, layout=layout)
+            return real_build(name, *args, **kwargs)
 
-        viewport_mod.build_qimage = counting
+        viewport_mod.build_procedural_qimages = counting
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 self._render_bytes(window, tmp)  # warm the cache
@@ -12099,7 +12100,7 @@ class QtMaterialParamsTests(unittest.TestCase):
             self.assertEqual(calls[0][0], "wood_cathedral")
             self.assertEqual(calls[0][1]["strength"], 0.55)
         finally:
-            viewport_mod.build_qimage = real_build
+            viewport_mod.build_procedural_qimages = real_build
         window.close()
 
     def test_one_undo_step_per_gesture(self):
@@ -14023,17 +14024,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-tx2", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-c3", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-tx2-RELEASE.zip",
+            "name": "REBLEND-v0.2-c3-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-tx2-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-c3-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14047,7 +14048,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-tx2", with_sha=True):
+    def _release(self, tag="v0.2-c3", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14075,13 +14076,13 @@ class UpdaterTests(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as archive:
             archive.writestr("main.py", replace_main)
             archive.writestr("light_engine/__init__.py",
-                             "__version__ = \"0.2-tx2\"\n")
+                             "__version__ = \"0.2-c3\"\n")
             archive.writestr("newfile.txt", "new\n")
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-tx2"):
+    def _stage(self, tmp, app=None, tag="v0.2-c3"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14105,27 +14106,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-tx, so the updater
+        # Pinned: this tree ships as v0.2-tx2, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-tx")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-tx2")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-tx")
+        payload = _release_payload(tag="v0.2-tx2")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-tx")
+        self.assertEqual(result["latest"], "v0.2-tx2")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-tx2")).encode()}))
+                    _release_payload(tag="v0.2-c3")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-tx2")
+        self.assertEqual(result["latest"], "v0.2-c3")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14194,10 +14195,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-tx2", "assets": [
+        payload = {"tag_name": "v0.2-c3", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-tx2-RELEASE.zip",
+            {"name": "REBLEND-v0.2-c3-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14276,7 +14277,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-tx2")
+            self.assertEqual(pending["tag"], "v0.2-c3")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14286,7 +14287,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-tx2",
+            release = {"tag": "v0.2-c3",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14308,7 +14309,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-tx2",
+            release = {"tag": "v0.2-c3",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14324,7 +14325,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-tx2",
+            release = {"tag": "v0.2-c3",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14342,7 +14343,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-tx2",
+            release = {"tag": "v0.2-c3",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14362,12 +14363,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-tx2")
+            self.assertEqual(result["tag"], "v0.2-c3")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-tx2",
+            self.assertIn("v0.2-c3",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14410,7 +14411,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-tx2", "sha256": digest,
+                {"tag": "v0.2-c3", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14429,7 +14430,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-tx2", "sha256": digest,
+                {"tag": "v0.2-c3", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14454,7 +14455,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-tx2", "sha256": digest,
+                {"tag": "v0.2-c3", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14480,7 +14481,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-tx2"}))
+                json.dumps({"tag": "v0.2-c3"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14594,7 +14595,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-tx2", with_sha=True):
+    def _release(self, tag="v0.2-c3", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14644,15 +14645,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-tx",
-                    "release": self._release(tag="v0.2-tx")}
+            return {"state": "current", "latest": "v0.2-tx2",
+                    "release": self._release(tag="v0.2-tx2")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-tx", self._infos[0][1])
+        self.assertIn("v0.2-tx2", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14672,8 +14673,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-tx",
-                    "release": self._release(tag="v0.2-tx")}
+            return {"state": "current", "latest": "v0.2-tx2",
+                    "release": self._release(tag="v0.2-tx2")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14702,14 +14703,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-tx2",
+            return {"state": "newer", "latest": "v0.2-c3",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-tx2", self._questions[0][1])
+        self.assertIn("v0.2-c3", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14720,7 +14721,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-tx2",
+            return {"state": "newer", "latest": "v0.2-c3",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14828,7 +14829,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-tx2")
+            self.assertEqual(pending["tag"], "v0.2-c3")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14840,7 +14841,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-tx",
+            return {"state": "current", "latest": "v0.2-tx2",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -18494,8 +18495,9 @@ class ImageMapTests(unittest.TestCase):
     mistyped scenes, byte-for-byte portable copies with collision
     and missing-file honesty, save and reload of a full set, the
     shader's map math pinned in source, and mesh exports that still
-    carry geometry and material numbers (texture preservation in
-    exports is TX2, not claimed here)."""
+    carry geometry and material numbers when every mapped picture
+    is missing (TX2 preserves the ones that exist, and is tested
+    in TextureIO2Tests)."""
 
     def test_roles_labels_and_tolerant_normalization(self):
         self.assertEqual(
@@ -18730,9 +18732,11 @@ class ImageMapTests(unittest.TestCase):
         self.assertNotIn("discard", depth)
 
     def test_exports_of_mapped_object_still_work(self):
-        # TX2 owns texture preservation in exports. TX must not
-        # break what exports already did: the same geometry, the
-        # flat colour, and the roughness and metalness numbers.
+        # Every map below points at a picture that is not there.
+        # TX2 preserves existing textures (TextureIO2Tests); the
+        # missing ones are omitted with a warning each, and the
+        # export still carries the same geometry, the flat colour,
+        # and the roughness and metalness numbers.
         obj = scene_mod.new_object(
             "box", name="Crate", params={"size": [60.0, 40.0, 50.0]})
         plain = copy.deepcopy(obj)
@@ -18753,6 +18757,9 @@ class ImageMapTests(unittest.TestCase):
             meshio_obj.export_obj([plain], plain_path, scale=1.0)
             self.assertEqual(report["objects"], 1)
             self.assertEqual(report["triangles"], 12)
+            self.assertEqual(len(report["warnings"]), 7)
+            self.assertTrue(all("is missing" in w
+                                for w in report["warnings"]))
             self.assertEqual(
                 [line for line in Path(obj_path).read_text().splitlines()
                  if line[:2] in ("v ", "f ", "vt")],
@@ -18772,8 +18779,11 @@ class ImageMapTests(unittest.TestCase):
             self.assertAlmostEqual(pbr["roughnessFactor"], 0.8)
             self.assertAlmostEqual(pbr["metallicFactor"], 0.25)
             self.assertEqual(len(pbr["baseColorFactor"]), 4)
-            # Honest TX scope, pinned so nobody claims TX2 early:
-            # no image rides in the file yet.
+            self.assertEqual(len(report["warnings"]), 7)
+            self.assertTrue(all("is missing" in w
+                                for w in report["warnings"]))
+            # The missing maps are omitted, never invented: no
+            # texture rides in this file.
             self.assertNotIn("textures", gltf)
             self.assertNotIn("images", gltf)
 
@@ -19048,7 +19058,7 @@ class QtImageMapTests(unittest.TestCase):
                 sizes = [entry["upload_size"]
                          for entry in vp._map_textures.values()]
                 self.assertEqual(sizes, [(64, 32)])
-                self.assertEqual(vp.map_memory_bytes(), 64 * 32 * 4)
+                self.assertEqual(vp.map_memory_bytes(), 10924)  # mipmaps included
                 self.assertEqual(Path(big).read_bytes(), before)
                 # An export forces the full upload back, from the
                 # untouched original file.
@@ -19269,6 +19279,1226 @@ class QtImageMapTests(unittest.TestCase):
             plain = self._render(vp, self._scene())
             self.assertGreater(self._diff(plain, mapped), 1000)
             window.close()
+
+def _tx2_png(width, height, pixels):
+    return texture_io.encode_png(
+        width, height, bytearray(b for px in pixels for b in px))
+
+
+def _tx2_pixels(source):
+    data = source if isinstance(source, bytes) else Path(source).read_bytes()
+    width, height, rgba = texture_io.decode_rgba(data)
+    return width, height, [tuple(rgba[i:i + 4])
+                           for i in range(0, len(rgba), 4)]
+
+
+def _tx2_qt_bytes(fmt, width, height, rgba):
+    """A solid JPEG or BMP through Qt (conversion tests only)."""
+    from PySide6 import QtCore, QtGui
+    img = QtGui.QImage(width, height, QtGui.QImage.Format_RGBA8888)
+    img.fill(QtGui.QColor(*rgba))
+    out = QtCore.QByteArray()
+    buf = QtCore.QBuffer(out)
+    buf.open(QtCore.QIODevice.WriteOnly)
+    assert img.save(buf, fmt, 95)
+    buf.close()
+    return bytes(out)
+
+
+_TX2_BASE = _tx2_png(2, 1, [(200, 100, 50, 128), (0, 255, 0, 255)])
+_TX2_MR = _tx2_png(2, 1, [(10, 64, 192, 255), (20, 128, 32, 255)])
+_TX2_NORMAL = _tx2_png(2, 1, [(128, 128, 255, 255), (200, 128, 200, 255)])
+_TX2_AO = _tx2_png(2, 1, [(100, 9, 9, 255), (200, 9, 9, 255)])
+_TX2_GLOW = _tx2_png(2, 1, [(255, 255, 255, 255), (128, 128, 128, 255)])
+
+
+def _tx2_add_texture(builder, images, textures, data=None, uri=None,
+                     name=None, sampler=None):
+    """One glTF image (embedded bytes or a uri) plus its texture."""
+    if data is not None:
+        while len(builder._bin) % 4:
+            builder._bin.append(0)
+        offset = len(builder._bin)
+        builder._bin.extend(data)
+        builder.buffer_views.append({"buffer": 0, "byteOffset": offset,
+                                     "byteLength": len(data)})
+        image = {"bufferView": len(builder.buffer_views) - 1,
+                 "mimeType": "image/png"}
+    else:
+        image = {"uri": uri}
+    if name:
+        image["name"] = name
+    images.append(image)
+    texture = {"source": len(images) - 1}
+    if sampler is not None:
+        texture["sampler"] = sampler
+    textures.append(texture)
+    return len(textures) - 1
+
+
+def _tx2_write_glb(builder, path, materials, images, textures,
+                   prim_materials=None, uvs=((0, 0), (1, 0.25), (0, 1)),
+                   extras=None):
+    """One triangle per named material, in the builder that already
+    carries any embedded image bytes."""
+    attrs = {"POSITION": builder.add_vec3(
+        [(0, 0, 0), (1, 0, 0), (0, 1, 0)])}
+    if uvs is not None:
+        attrs["TEXCOORD_0"] = builder.add_vec2(list(uvs))
+    idx = builder.add_indices([0, 1, 2])
+    builder.materials.extend(materials)
+    if prim_materials is None:
+        prim_materials = range(len(materials))
+    mesh = builder.add_mesh("Tri", [
+        {"attributes": attrs, "indices": idx, "material": m}
+        for m in prim_materials])
+    builder.set_scene([builder.add_node("Tri", mesh=mesh)])
+    builder.extras.update({"images": images, "textures": textures})
+    builder.extras.update(extras or {})
+    builder.write(path)
+
+
+def _tx2_mesh_object(name, material):
+    obj = scene_mod.new_object("mesh", name=name)
+    obj["mesh_data"] = {
+        "positions": [0.0, 0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 100.0, 0.0],
+        "normals": [0.0, 0.0, 1.0] * 3,
+        "uvs": [0.0, 0.0, 1.0, 0.25, 0.0, 1.0],
+        "indices": [0, 1, 2]}
+    obj["material"] = scene_mod.default_material(
+        {**obj["material"], **material})
+    return obj
+
+
+def _tx2_write_maps(folder):
+    """All seven roles on disk (AO a BMP, metalness the larger of
+    the packed pair), as stored scene-relative paths."""
+    os.makedirs(folder, exist_ok=True)
+    data = {
+        "base_color": ("base.png", _tx2_png(
+            2, 1, [(200, 100, 50, 200), (0, 255, 0, 255)])),
+        "normal": ("n.png", _TX2_NORMAL),
+        "roughness": ("r.png", _tx2_png(
+            2, 1, [(64, 64, 64, 255), (128, 128, 128, 255)])),
+        "metalness": ("m.png", _tx2_png(4, 2, [(192, 0, 0, 255)] * 8)),
+        "ao": ("ao.bmp", _tx2_qt_bytes("BMP", 2, 1, (100, 100, 100, 255))),
+        "alpha": ("a.png", _tx2_png(
+            2, 1, [(128, 0, 0, 255), (255, 0, 0, 255)])),
+        "emissive": ("e.png", _TX2_GLOW),
+    }
+    maps = {}
+    for role, (name, blob) in data.items():
+        Path(folder, name).write_bytes(blob)
+        maps[role] = "assets/textures/" + name
+    return maps
+
+
+def _tx2_full_material(maps):
+    return {"base_color": "#7a4a28", "roughness": 0.8, "metalness": 0.9,
+            "maps": maps,
+            "map_transform": {"offset": [0.2, -0.3], "scale": [2.0, 3.0],
+                              "rotation": 35.0},
+            "alpha_cutoff": 0.35, "emissive_strength": 3.0}
+
+
+class TextureIO2Tests(unittest.TestCase):
+    """TX2 texture preservation and detail, headless: .glb textures
+    in (embedded, external, data URI) and out (embedded, packed,
+    deduped), .obj/.mtl PBR maps both ways, the pure procedural
+    detail and cache maths, and the Qt-free boundary. Converting
+    pixels needs Qt's image support, so those tests skip cleanly
+    where PySide6 is absent; the modules themselves import without
+    it and unconverted PNGs still travel."""
+
+    def _need_conversion(self):
+        if not texture_io.qt_available():
+            self.skipTest("image conversion needs PySide6")
+
+    def test_glb_embedded_all_roles_packed_mask_transform_dedupe(self):
+        self._need_conversion()
+        with tempfile.TemporaryDirectory() as tmp:
+            b = glb_fixture.GlbBuilder()
+            images, textures = [], []
+            khr = {"offset": [0.1, 0.2], "rotation": 0.7,
+                   "scale": [2.0, 3.0]}
+
+            def info(i, **kw):
+                d = {"index": i,
+                     "extensions": {"KHR_texture_transform": khr}}
+                d.update(kw)
+                return d
+            t = [_tx2_add_texture(b, images, textures, _TX2_BASE,
+                                  name="wood", sampler=0),
+                 _tx2_add_texture(b, images, textures, _TX2_MR,
+                                  name="wood-mr"),
+                 _tx2_add_texture(b, images, textures, _TX2_NORMAL,
+                                  name="wood-n"),
+                 _tx2_add_texture(b, images, textures, _TX2_AO,
+                                  name="wood-ao"),
+                 _tx2_add_texture(b, images, textures, _TX2_GLOW,
+                                  name="wood-glow")]
+            material = {
+                "name": "Wood", "alphaMode": "MASK", "alphaCutoff": 0.35,
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [1, 1, 1, 1],
+                    "metallicFactor": 0.9, "roughnessFactor": 0.8,
+                    "baseColorTexture": info(t[0]),
+                    "metallicRoughnessTexture": info(t[1])},
+                "normalTexture": info(t[2], scale=2.0),
+                "occlusionTexture": info(t[3], strength=0.5),
+                "emissiveTexture": info(t[4]),
+                "emissiveFactor": [1.0, 0.25, 0.0],
+                "extensions": {"KHR_materials_emissive_strength":
+                               {"emissiveStrength": 2.0}}}
+            path = os.path.join(tmp, "wood.glb")
+            _tx2_write_glb(
+                b, path, [material], images, textures,
+                prim_materials=[0, 0],
+                extras={"samplers": [{"wrapS": 33071, "wrapT": 10497}],
+                        "extensionsUsed": ["KHR_texture_transform"]})
+            parsed = meshio.parse(path)
+            self.assertTrue(any("clamps or mirrors" in w
+                                for w in parsed["report"]["warnings"]))
+            items = meshio.build(parsed, 1.0)
+            # glTF V runs the other way: authored (1, 0.25) is stored
+            # (1, 0.75), never dropped or zeroed.
+            self.assertEqual(items[0]["mesh"]["uvs"],
+                             [0.0, 1.0, 1.0, 0.75, 0.0, 0.0])
+            scene_dir = os.path.join(tmp, "scene")
+            self.assertEqual(meshio.materialize_import_textures(
+                items, scene_dir), [])
+            mat = items[0]["material"]
+            self.assertEqual(set(mat["maps"]),
+                             set(image_maps_mod.MAP_ROLES))
+            self.assertEqual(mat["alpha_cutoff"], 0.35)
+            self.assertEqual(mat["emissive_strength"], 2.0)
+            self.assertEqual((mat["roughness"], mat["metalness"]),
+                             (0.8, 0.9))
+            # Portable: every copy relative, under assets/textures,
+            # really there. The shared material dedupes to one file
+            # per role, in separate dicts an edit cannot cross.
+            for stored in mat["maps"].values():
+                self.assertTrue(stored.startswith("assets/textures/"))
+                self.assertTrue(Path(scene_dir, stored).is_file())
+            self.assertEqual(len(os.listdir(os.path.join(
+                scene_dir, "assets", "textures"))), 7)
+            self.assertEqual(items[1]["material"]["maps"], mat["maps"])
+            self.assertIsNot(items[1]["material"], mat)
+            items[1]["material"]["maps"]["ao"] = "changed.png"
+            self.assertNotEqual(mat["maps"]["ao"], "changed.png")
+
+            def px(role):
+                return _tx2_pixels(os.path.join(scene_dir,
+                                                mat["maps"][role]))[2]
+            # MASK alpha leaves the colour opaque and becomes its
+            # own cutout; roughness is the packed green, metalness
+            # the blue, AO the red, each at its authored values.
+            self.assertEqual(px("base_color"),
+                             [(200, 100, 50, 255), (0, 255, 0, 255)])
+            self.assertEqual(px("alpha"),
+                             [(128, 128, 128, 255), (255, 255, 255, 255)])
+            self.assertEqual([p[0] for p in px("roughness")], [64, 128])
+            self.assertEqual([p[0] for p in px("metalness")], [192, 32])
+            self.assertEqual(
+                [p[0] for p in px("ao")],
+                [round((1 + .5 * (v / 255 - 1)) * 255)
+                 for v in (100, 200)])  # occlusion strength 0.5
+            x, y, z = (200 / 255 * 2 - 1) * 2, (128 / 255 * 2 - 1) * 2, \
+                200 / 255 * 2 - 1  # normal scale 2, renormalized
+            ln = math.sqrt(x * x + y * y + z * z)
+            self.assertEqual(px("normal")[1][:3], tuple(
+                round((v / ln * .5 + .5) * 255) for v in (x, y, z)))
+            glow = px("emissive")[0]  # factor [1, 0.25, 0] baked in
+            self.assertEqual((glow[0], glow[2]), (255, 0))
+            self.assertAlmostEqual(
+                glow[1], round(texture_io.linear_to_srgb(0.25) * 255),
+                delta=1)
+            back = meshio_glb._reblend_to_khr_transform(
+                mat["map_transform"])
+            for got, want in zip(back["offset"], khr["offset"]):
+                self.assertAlmostEqual(got, want, places=9)
+            self.assertAlmostEqual(back["rotation"], 0.7, places=9)
+            self.assertEqual(back["scale"], [2.0, 3.0])
+
+    def test_glb_external_data_uri_and_broken_warnings(self):
+        self._need_conversion()
+        with tempfile.TemporaryDirectory() as tmp:
+            ext_dir = os.path.join(tmp, "ext")
+            os.makedirs(ext_dir)
+            Path(ext_dir, "my texture.png").write_bytes(_TX2_BASE)
+            Path(ext_dir, "bad.png").write_bytes(
+                b"\x89PNG\r\n\x1a\nnot really")
+            jpg = _tx2_qt_bytes("JPG", 4, 4, (200, 30, 30, 255))
+            b = glb_fixture.GlbBuilder()
+            images, textures = [], []
+            t_ext = _tx2_add_texture(b, images, textures,
+                                     uri="my%20texture.png")
+            t_data = _tx2_add_texture(
+                b, images, textures, name="glowdata",
+                uri="data:image/jpeg;base64,"
+                + base64.b64encode(jpg).decode())
+            t_gone = _tx2_add_texture(b, images, textures, uri="gone.png")
+            t_bad = _tx2_add_texture(b, images, textures, uri="bad.png")
+            t_net = _tx2_add_texture(
+                b, images, textures, uri="https://example.invalid/x.png")
+            mats = [
+                {"name": "Ext", "pbrMetallicRoughness": {
+                    "baseColorTexture": {"index": t_ext},
+                    "metallicRoughnessTexture": {"index": t_ext,
+                                                 "texCoord": 1}},
+                 "emissiveTexture": {"index": t_data},
+                 "emissiveFactor": [0.5, 0.5, 0.5]},
+                {"name": "Broken", "alphaMode": "BLEND",
+                 "pbrMetallicRoughness": {
+                     "baseColorTexture": {"index": t_gone},
+                     "metallicRoughnessTexture": {"index": t_bad}},
+                 "normalTexture": {"index": t_net}},
+                {"name": "Tinted", "pbrMetallicRoughness": {
+                    "baseColorFactor": [0.25, 1.0, 1.0, 1.0],
+                    "baseColorTexture": {"index": t_ext, "extensions": {
+                        "KHR_texture_transform": {"scale": [2, 2]}}}},
+                 "normalTexture": {"index": t_ext}},
+                {"name": "FlatMask", "alphaMode": "MASK",
+                 "alphaCutoff": 0.4,
+                 "pbrMetallicRoughness": {
+                     "baseColorFactor": [1, 0, 0, 0.5]},
+                 "emissiveFactor": [0.0, 0.5, 0.0]},
+            ]
+            path = os.path.join(ext_dir, "src.glb")
+            _tx2_write_glb(b, path, mats, images, textures, uvs=None)
+            parsed = meshio.parse(path)
+            joined = " ".join(parsed["report"]["warnings"])
+            for needle in ("texture coordinate set 1", "is missing",
+                           "could not be read as an image",
+                           "not a local relative file",
+                           "blended transparency", "may not line up"):
+                self.assertIn(needle, joined)
+            items = meshio.build(parsed, 1.0)
+            self.assertTrue(all(v == 0.0
+                                for v in items[0]["mesh"]["uvs"]))
+            scene_dir = os.path.join(tmp, "scene")
+            meshio.materialize_import_textures(items, scene_dir)
+            ext, broken, tinted, flat = items
+            # The external relative file (percent-escaped name)
+            # copies byte for byte; the data-URI JPEG lands a JPEG.
+            self.assertEqual(set(ext["material"]["maps"]),
+                             {"base_color", "emissive"})
+            self.assertEqual(Path(scene_dir, ext["material"]["maps"]
+                                  ["base_color"]).read_bytes(), _TX2_BASE)
+            self.assertTrue(
+                ext["material"]["maps"]["emissive"].endswith(".jpg"))
+            self.assertEqual(ext["material"]["emissive_strength"], 0.5)
+            # Missing, corrupt, and network textures skip their maps
+            # only; the geometry above still imported.
+            self.assertEqual(broken["material"].get("maps", {}), {})
+            tint = _tx2_pixels(os.path.join(
+                scene_dir, tinted["material"]["maps"]["base_color"]))[2][0]
+            self.assertEqual(tint, (
+                round(texture_io.linear_to_srgb(
+                    texture_io.srgb_to_linear(200 / 255) * 0.25) * 255),
+                100, 50, 128))  # the colour factor, baked in linear
+            # A flat MASK factor still cuts out, a flat glow glows.
+            self.assertEqual(set(flat["material"]["maps"]),
+                             {"alpha", "emissive"})
+            self.assertEqual(_tx2_pixels(os.path.join(
+                scene_dir, flat["material"]["maps"]["alpha"]))[2],
+                [(128, 128, 128, 255)])
+            self.assertEqual(flat["material"]["emissive_strength"], 0.5)
+
+    def test_glb_export_embedded_packed_dedupe_roundtrip(self):
+        self._need_conversion()
+        with tempfile.TemporaryDirectory() as tmp:
+            scene_dir = os.path.join(tmp, "export-scene")
+            maps = _tx2_write_maps(os.path.join(
+                scene_dir, "assets", "textures"))
+            material = _tx2_full_material(maps)
+            one = _tx2_mesh_object("One", material)
+            two = _tx2_mesh_object("Two", copy.deepcopy(material))
+            for role, stored in maps.items():  # same bytes, new names
+                name = "copy-" + os.path.basename(stored)
+                Path(scene_dir, "assets", "textures", name).write_bytes(
+                    Path(scene_dir, stored).read_bytes())
+                two["material"]["maps"][role] = "assets/textures/" + name
+            Path(scene_dir, "assets", "textures",
+                 "corrupt.png").write_bytes(b"junk")
+            ghost = _tx2_mesh_object("Ghost", {"maps": {
+                "base_color": "assets/textures/gone.png",
+                "normal": "assets/textures/corrupt.png"}})
+            items, plan = meshio_glb.plan_export(
+                [one, two, ghost], base_path=scene_dir)
+            joined = " ".join(plan["warnings"])
+            for needle in ("different sizes", "converted from BMP to PNG",
+                           "is missing", "could not be read as an image"):
+                self.assertIn(needle, joined)
+            path = os.path.join(tmp, "out.glb")
+            report = meshio_glb.export_glb(
+                [one, two, ghost], path, scale=1.0, base_path=scene_dir)
+            self.assertEqual(report["warnings"], plan["warnings"])
+            gltf, bin_data = meshio_glb._read_chunks(Path(path).read_bytes())
+            # One and Two are one material; seven roles are five
+            # embedded images (packed pair, alpha in the base).
+            self.assertEqual(len(gltf["materials"]), 2)
+            self.assertEqual(len(gltf["images"]), 5)
+            self.assertEqual(len(gltf["textures"]), 5)
+            mat = gltf["materials"][0]
+            self.assertEqual(mat["alphaMode"], "MASK")
+            self.assertEqual(mat["alphaCutoff"], 0.35)
+            self.assertEqual(mat["pbrMetallicRoughness"]
+                             ["baseColorFactor"], [1.0, 1.0, 1.0, 1.0])
+            self.assertEqual(mat["emissiveFactor"], [1.0, 1.0, 1.0])
+            self.assertEqual(
+                mat["extensions"]["KHR_materials_emissive_strength"]
+                ["emissiveStrength"], 3.0)
+            self.assertEqual(set(gltf["extensionsUsed"]), {
+                "KHR_texture_transform", "KHR_materials_emissive_strength"})
+
+            def image_bytes(info):
+                tex = gltf["textures"][info["index"]]
+                view = gltf["bufferViews"][
+                    gltf["images"][tex["source"]]["bufferView"]]
+                return bin_data[view["byteOffset"]:
+                                view["byteOffset"] + view["byteLength"]]
+            pbr = mat["pbrMetallicRoughness"]
+            self.assertEqual(_tx2_pixels(image_bytes(
+                pbr["baseColorTexture"]))[2][0],
+                (200, 100, 50, round(128 * 200 / 255)))
+            w, h, mr = _tx2_pixels(image_bytes(
+                pbr["metallicRoughnessTexture"]))
+            self.assertEqual((w, h), (4, 2))  # packed at the larger
+            self.assertTrue(all(p[2] == 192 for p in mr))  # metal blue
+            # The whole file back in: maps, factors, transform, UVs.
+            back = meshio.build(meshio.parse(path), 1.0)
+            meshio.materialize_import_textures(
+                back, os.path.join(tmp, "back"))
+            m = back[0]["material"]
+            self.assertEqual(set(m["maps"]), set(maps))
+            self.assertEqual((m["alpha_cutoff"], m["emissive_strength"],
+                              m["roughness"], m["metalness"]),
+                             (0.35, 3.0, 0.8, 0.9))
+            self.assertEqual(back[0]["mesh"]["uvs"],
+                             [0.0, 0.0, 1.0, 0.25, 0.0, 1.0])
+            t = m["map_transform"]
+            self.assertAlmostEqual(t["rotation"], 35.0, places=9)
+            self.assertEqual(t["scale"], [2.0, 3.0])
+            for got, want in zip(t["offset"], [0.2, -0.3]):
+                self.assertAlmostEqual(got, want, places=9)
+            # Alpha alone still makes a MASK base texture, and a
+            # roughness-only pair packs metalness white (green is
+            # the roughness, at its authored values).
+            only = _tx2_mesh_object("Only", {
+                "base_color": "#204060", "maps": {"alpha": maps["alpha"]},
+                "alpha_cutoff": 0.25})
+            p2 = os.path.join(tmp, "only.glb")
+            meshio_glb.export_glb([only], p2, scale=1.0,
+                                  base_path=scene_dir)
+            g2, _bin = meshio_glb._read_chunks(Path(p2).read_bytes())
+            self.assertEqual(g2["materials"][0]["alphaMode"], "MASK")
+            self.assertIn("baseColorTexture",
+                          g2["materials"][0]["pbrMetallicRoughness"])
+            rough = _tx2_mesh_object("R", {
+                "roughness": 0.8, "metalness": 0.3,
+                "maps": {"roughness": maps["roughness"]}})
+            mesh, _warn = meshio_glb._object_mesh(rough, scene_dir)
+            p3 = os.path.join(tmp, "direct.glb")
+            meshio_glb.write_glb([(rough, mesh, rough["material"])],
+                                 p3, 1.0, base_path=scene_dir)
+            g3, bin3 = meshio_glb._read_chunks(Path(p3).read_bytes())
+            info = g3["materials"][0]["pbrMetallicRoughness"][
+                "metallicRoughnessTexture"]
+            view = g3["bufferViews"][g3["images"][
+                g3["textures"][info["index"]]["source"]]["bufferView"]]
+            self.assertEqual(_tx2_pixels(bin3[
+                view["byteOffset"]:view["byteOffset"]
+                + view["byteLength"]])[2],
+                [(255, 64, 255, 255), (255, 128, 255, 255)])
+
+    def test_obj_mtl_all_roles_options_bump_missing(self):
+        self._need_conversion()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "obj-src")
+            os.makedirs(os.path.join(src, "tex"))
+            files = {
+                "base color.png": _TX2_BASE, "n.png": _TX2_NORMAL,
+                "r.png": _tx2_png(2, 1, [(64, 0, 0, 255),
+                                         (128, 0, 0, 255)]),
+                "m.png": _tx2_png(2, 1, [(192, 0, 0, 255),
+                                         (32, 0, 0, 255)]),
+                "ao.png": _TX2_AO,
+                "a.png": _tx2_png(2, 1, [(128, 0, 0, 255),
+                                         (255, 0, 0, 255)]),
+                "e.png": _TX2_GLOW,
+                "h.png": _tx2_png(3, 1, [(0, 0, 0, 255),
+                                         (128, 0, 0, 255),
+                                         (255, 0, 0, 255)])}
+            for name, blob in files.items():
+                Path(src, "tex", name).write_bytes(blob)
+            Path(src, "model.mtl").write_text(
+                "newmtl Wood\n"
+                "Kd 1.0 1.0 1.0\nPr 0.8\nPm 0.9\nKe 2.0 2.0 2.0\n"
+                "map_Kd -o 0.1 0.2 0 -s 2 3 1 tex\\base color.png\n"
+                "norm -o 0.1 0.2 -s 2 3 tex/n.png\n"
+                "map_Pr -o 0.1 0.2 -s 2 3 tex/r.png\n"
+                "map_Pm -o 0.1 0.2 -s 2 3 tex/m.png\n"
+                "map_AO -o 0.1 0.2 -s 2 3 tex/ao.png\n"
+                "map_d -o 0.1 0.2 -s 2 3 \"tex/a.png\"\n"
+                "map_Ke -o 0.1 0.2 -s 2 3 tex/e.png\n"
+                "map_Ns tex/r.png\n"
+                "newmtl Bumpy\nKd 0.5 0.25 0.125\nNs 250\n"
+                "map_Bump -bm 2.0 tex/h.png\n"
+                "newmtl Broken\nKd 1 0 0\nd 0.5\nmap_Kd tex/gone.png\n")
+            Path(src, "model.obj").write_text(
+                "mtllib model.mtl\n"
+                "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\n"
+                "o WoodObj\nusemtl Wood\nf 1/1 2/2 3/3\n"
+                "o BumpObj\nusemtl Bumpy\nf 1/1 2/2 3/3\n"
+                "o BrokenObj\nusemtl Broken\nf 1/1 2/2 3/3\n")
+            parsed = meshio.parse(os.path.join(src, "model.obj"))
+            self.assertEqual(parsed["materials"]["Wood"], "#ffffff")
+            self.assertIn("material_defs", parsed)
+            self.assertTrue(any("gone.png" in w
+                                for w in parsed["report"]["warnings"]))
+            items = meshio.build(parsed, 1.0)
+            scene_dir = os.path.join(tmp, "obj-scene")
+            meshio.materialize_import_textures(items, scene_dir)
+            wood, bumpy, broken = items
+            # Spaces, a backslash, quotes, -o/-s: all seven roles.
+            self.assertEqual(set(wood["material"]["maps"]),
+                             set(image_maps_mod.MAP_ROLES))
+            self.assertEqual((wood["material"]["roughness"],
+                              wood["material"]["metalness"],
+                              wood["material"]["emissive_strength"]),
+                             (0.8, 0.9, 2.0))
+            t = wood["material"]["map_transform"]
+            self.assertEqual(t["scale"], [2.0, 3.0])
+            for got, want in zip(t["offset"], [0.6, 1.2]):
+                self.assertAlmostEqual(got, want, places=9)
+            self.assertAlmostEqual(bumpy["material"]["roughness"], 0.5,
+                                   places=9)  # Ns 250
+            slope = _tx2_pixels(os.path.join(
+                scene_dir, bumpy["material"]["maps"]["normal"]))[2][1]
+            self.assertLess(slope[0], 128)  # height ramp faces -x
+            self.assertLess(slope[2], 255)
+            self.assertEqual(broken["material"].get("maps", {}), {})
+
+    def test_mtl_clamp_mm_imfchan_tint_and_statement_edges(self):
+        self._need_conversion()
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "s")
+            os.makedirs(src)
+            Path(src, "c.png").write_bytes(_TX2_BASE)
+            Path(src, "p.png").write_bytes(_TX2_MR)
+            Path(src, "m.mtl").write_text(
+                "newmtl M\nKd 0.5 1.0 1.0\nTr 0.0\n"
+                "map_Kd -clamp on -mm 0.1 2.0 c.png\n"
+                "map_Pr -imfchan g p.png\nmap_Pm -imfchan b p.png\n")
+            Path(src, "m.obj").write_text(
+                "mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                "usemtl M\nf 1 2 3\n")
+            parsed = meshio.parse(os.path.join(src, "m.obj"))
+            joined = " ".join(parsed["report"]["warnings"])
+            self.assertIn("clamps", joined)
+            self.assertIn("-mm", joined)
+            items = meshio.build(parsed, 1.0)
+            scene_dir = os.path.join(tmp, "sc")
+            self.assertEqual(meshio.materialize_import_textures(
+                items, scene_dir), [])
+            m = items[0]["material"]
+            self.assertEqual([p[0] for p in _tx2_pixels(os.path.join(
+                scene_dir, m["maps"]["roughness"]))[2]], [64, 128])
+            self.assertEqual([p[0] for p in _tx2_pixels(os.path.join(
+                scene_dir, m["maps"]["metalness"]))[2]], [192, 32])
+            tint = _tx2_pixels(os.path.join(
+                scene_dir, m["maps"]["base_color"]))[2][0]
+            self.assertEqual(tint, (
+                round(texture_io.linear_to_srgb(
+                    texture_io.srgb_to_linear(200 / 255)
+                    * texture_io.srgb_to_linear(0.5)) * 255),
+                100, 50, 128))
+        # Statement edges: a short -o, spaces kept, quotes stripped.
+        opts, name = meshio_obj._parse_texture_statement("-o 1 2.png")
+        self.assertEqual((opts["offset"], name), ([1.0, 0.0], "2.png"))
+        opts, name = meshio_obj._parse_texture_statement(
+            "-s 2 3 1 my file name.png")
+        self.assertEqual((opts["scale"], name),
+                         ([2.0, 3.0], "my file name.png"))
+        opts, name = meshio_obj._parse_texture_statement(
+            '-bm 0.5 "a b.png"')
+        self.assertEqual((opts["bm"], name), (0.5, "a b.png"))
+
+    def test_obj_export_folder_refs_and_roundtrip(self):
+        self._need_conversion()
+        with tempfile.TemporaryDirectory() as tmp:
+            scene_dir = os.path.join(tmp, "obj-export-scene")
+            maps = _tx2_write_maps(os.path.join(
+                scene_dir, "assets", "textures"))
+            material = _tx2_full_material(maps)
+            objs = [_tx2_mesh_object("One", material),
+                    _tx2_mesh_object("Two", copy.deepcopy(material))]
+            _items, plan = meshio_obj.plan_export(objs,
+                                                  base_path=scene_dir)
+            out = os.path.join(tmp, "crate.obj")
+            report = meshio_obj.export_obj(objs, out, scale=1.0,
+                                           base_path=scene_dir)
+            self.assertEqual(report["warnings"], plan["warnings"])
+            mtl = Path(tmp, "crate.mtl").read_text()
+            self.assertEqual(
+                len(os.listdir(os.path.join(tmp, "crate_textures"))), 7)
+            self.assertEqual(mtl.count("newmtl"), 1)  # deduped
+            for kw in ("map_Kd", "norm ", "map_Pr", "map_Pm", "map_AO",
+                       "map_d", "map_Ke", "# Reblend alpha_cutoff 0.35",
+                       "rotation 35.0", "Kd 1.0000",
+                       "crate_textures/"):
+                self.assertIn(kw, mtl)
+            parsed = meshio.parse(out)
+            back = meshio.build(parsed, 1.0)
+            meshio.materialize_import_textures(
+                back, os.path.join(tmp, "obj-back"))
+            m = back[0]["material"]
+            self.assertEqual(set(m["maps"]), set(maps))
+            self.assertEqual(m["base_color"], "#7a4a28")
+            self.assertEqual((m["alpha_cutoff"], m["emissive_strength"],
+                              m["roughness"], m["metalness"]),
+                             (0.35, 3.0, 0.8, 0.9))
+            self.assertEqual(m["map_transform"],
+                             {"offset": [0.2, -0.3], "scale": [2.0, 3.0],
+                              "rotation": 35.0})
+            # Original bytes preserved: the BMP stays a BMP in .obj.
+            self.assertEqual(Path(tmp, "obj-back", m["maps"]["ao"])
+                             .read_bytes()[:2], b"BM")
+
+    def test_procedural_detail_and_cache_maths_pure(self):
+        tc = texture_cache_mod
+        self.assertEqual(tc.mip_level_count(256, 128), 9)
+        self.assertEqual(tc.mip_level_count(100, 37), 7)
+        self.assertEqual(tc.mip_level_count(1, 1), 1)
+        self.assertEqual(tc.gpu_texture_bytes(64, 32), 10924)
+        self.assertEqual(tc.gpu_texture_bytes(64, 64, mipmaps=False),
+                         16384)
+        self.assertEqual(tc.gpu_texture_bytes(256, 256), 349524)
+        self.assertEqual([tc.anisotropy_for_quality(i, 16.0)
+                          for i in range(6)],
+                         [16.0, 8.0, 8.0, 4.0, 4.0, 1.0])
+        self.assertEqual([tc.anisotropy_for_quality(i, 1.0)
+                          for i in range(6)], [1.0] * 6)
+        self.assertEqual(tc.anisotropy_for_quality(0, 4.0), 4.0)
+        self.assertEqual([textures.procedural_size_for_quality(i)
+                          for i in range(6)],
+                         [256, 128, 128, 64, 64, 32])
+        self.assertEqual(set(textures.DETAIL_PROFILES),
+                         set(textures.STYLES))
+        for name in textures.STYLES:
+            with self.subTest(style=name):
+                normals, rough = textures.procedural_detail_grid(name, 64)
+                reds = [p[0] for row in normals for p in row]
+                blues = [p[2] for row in normals for p in row]
+                rv = [v for row in rough for v in row]
+                self.assertGreater(max(reds) - min(reds), 0.02)
+                self.assertLess(min(blues), 1.0)
+                self.assertGreater(max(rv) - min(rv), 0.1)
+                # Centred: the detail varies the slider, never drags it.
+                self.assertAlmostEqual(sum(rv) / len(rv), 0.5, delta=0.01)
+        normals, rough = textures.procedural_detail_grid("none", 16)
+        self.assertTrue(all(p == (0.5, 0.5, 1.0)
+                            for row in normals for p in row))
+        self.assertTrue(all(v == 0.5 for row in rough for v in row))
+        normals, _rough = textures.procedural_detail_grid(
+            "wood_cathedral", 32, params={"strength": 0.0})
+        self.assertTrue(all(p == (0.5, 0.5, 1.0)
+                            for row in normals for p in row))
+        # Brick mortar (factor 1.02) is recessed and rougher than
+        # any brick face.
+        grid = textures.pattern_grid("brick_stretcher", 128)
+        _n, rough = textures._detail_grids("brick_stretcher", grid)
+        mortar = [rough[y][x] for y in range(128) for x in range(128)
+                  if grid[y][x] == 1.02]
+        brick = [rough[y][x] for y in range(128) for x in range(128)
+                 if grid[y][x] != 1.02]
+        self.assertTrue(mortar)
+        self.assertGreater(min(mortar), max(brick))
+        self.assertEqual(
+            textures._detail_fields("brick_stretcher", 1.02)[0], 0.0)
+        # Cache bookkeeping, pure: stable keys, own files only.
+        self.assertEqual(tc.cache_key(["x", {"b": 1, "a": 2}]),
+                         tc.cache_key(["x", {"a": 2, "b": 1}]))
+        self.assertNotEqual(tc.cache_key(["x"]), tc.cache_key(["y"]))
+        self.assertEqual(tc.texture_cache_dir("/somewhere"), "/somewhere")
+        self.assertIsNone(tc.texture_cache_dir(""))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(tc.cache_stats(os.path.join(tmp, "gone")),
+                             {"cache_dir": os.path.join(tmp, "gone"),
+                              "disk_files": 0, "disk_bytes": 0})
+            Path(tmp, "a.rbtx").write_bytes(b"123")
+            Path(tmp, "b.rbtx").write_bytes(b"12345")
+            Path(tmp, "not-ours.txt").write_text("keep")
+            self.assertEqual(tc.cache_stats(tmp),
+                             {"cache_dir": tmp, "disk_files": 2,
+                              "disk_bytes": 8})
+            self.assertEqual(tc.clear_cache(tmp),
+                             {"removed_files": 2, "removed_bytes": 8})
+            self.assertTrue(Path(tmp, "not-ours.txt").exists())
+
+    def test_modules_import_and_unconverted_png_without_qt(self):
+        import subprocess
+        root = str(HERE)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = root
+        code = (
+            "import os, tempfile\n"
+            "from light_engine import (meshio, meshio_glb, meshio_obj,\n"
+            "                          texture_cache, texture_io,\n"
+            "                          textures)\n"
+            "assert not texture_io.qt_available()\n"
+            "assert texture_cache.gpu_texture_bytes(64, 32) == 10924\n"
+            "assert textures.procedural_detail_grid('none', 4)\n"
+            "png = texture_io.encode_png(1, 1, bytearray([10, 20, 30, 255]))\n"
+            "items = [{'name': 'A', 'material': {'base_color': '#ffffff'},\n"
+            "          'texture_refs': {\n"
+            "    'base_color': texture_io.bytes_descriptor(png, 'a.png'),\n"
+            "    'roughness': texture_io.with_operation(\n"
+            "        texture_io.bytes_descriptor(png, 'a.png'),\n"
+            "        {'kind': 'channel', 'channel': 1}, 'a-roughness.png'),\n"
+            "    'normal': texture_io.bytes_descriptor(b'BMjunk',\n"
+            "                                          'a.bmp')}}]\n"
+            "with tempfile.TemporaryDirectory() as tmp:\n"
+            "    w = meshio.materialize_import_textures(items, tmp)\n"
+            "    assert items[0]['material']['maps'] == {\n"
+            "        'base_color': 'assets/textures/a.png'}, items\n"
+            "    assert any('Qt image support' in x for x in w), w\n"
+            "    assert any('not a readable PNG or JPEG' in x\n"
+            "               for x in w), w\n")
+        proc = subprocess.run(
+            [sys.executable, "-c", QtFreeImportTests._BLOCKER + code],
+            capture_output=True, text=True, timeout=60, env=env, cwd=root)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtTextureCacheTests(unittest.TestCase):
+    """TX2 in the real viewport and window: mipmaps, anisotropy, and
+    measured memory; the disk cache hitting, noticing an edited
+    picture, and rebuilding a corrupt file; one card texture per
+    picture; procedural wood and brick relief that moves with the
+    light and yields to the user's own maps; a textured .glb
+    arriving textured through the window; and the dialog's cache
+    line and Clear button. Every cache lives in the test's own
+    temp folder, never the user's."""
+
+    _LEFT = [((-400, -300, 100), 1.2), ((0, -300, 0), 0.0),
+             ((0, 400, 0), 0.0), ((0, 0, 0), 0.12)]
+    _RIGHT = [((400, -300, 100), 1.2), ((0, -300, 0), 0.0),
+              ((0, 400, 0), 0.0), ((0, 0, 0), 0.12)]
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = QtWidgets.QApplication.instance()
+        if cls._app is None:
+            cls._app = QtWidgets.QApplication([])
+        from light_engine.viewport import Viewport
+        from light_engine.window import MainWindow
+        cls.Viewport = Viewport
+        cls.MainWindow = MainWindow
+
+    def _pump(self, rounds=8):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(rounds):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(20)
+
+    def _cache_env(self, folder):
+        var = texture_cache_mod.CACHE_DIR_ENV_VAR
+        old = os.environ.get(var)
+        os.environ[var] = folder
+
+        def restore():
+            if old is None:
+                os.environ.pop(var, None)
+            else:
+                os.environ[var] = old
+        self.addCleanup(restore)
+
+    def _scene(self, over=None, lights=None):
+        scene = scene_mod.new_scene("TX2")
+        obj = scene_mod.new_object(
+            "box", name="Box", params={"size": [200.0, 200.0, 200.0]})
+        obj["id"] = "box"
+        obj["cast_shadow"] = False
+        obj["receive_shadow"] = False
+        if over:
+            obj["material"] = scene_mod.default_material(
+                {**obj["material"], **over})
+        scene["objects"] = [obj]
+        if lights is not None:
+            for light, (pos, inten) in zip(scene["lights"], lights):
+                light["position"] = list(pos)
+                light["intensity"] = inten
+        return scene
+
+    def _styled(self, style, lights, **extra):
+        over = {"style": style, "texture": style,
+                "base_color": textures.style_look(style)["base_color"],
+                "roughness": textures.style_look(style)["roughness"]}
+        over.update(extra)
+        return self._scene(over, lights=lights)
+
+    def _viewport(self, cache):
+        vp = self.Viewport()
+        vp._texture_cache_dir = cache
+        vp.resize(320, 320)
+        vp.show()
+        vp.set_quality_mode("final")
+        self._pump()
+        return vp
+
+    def _close(self, vp):
+        vp.cleanup_gl()
+        vp.close()
+        vp.deleteLater()
+        self._pump(4)
+
+    def _render(self, vp, scene=None, base=None):
+        from PySide6 import QtGui
+        if scene is not None:
+            vp.set_scene(scene, base_path=base)
+            vp.set_camera_position((0.0, -500.0, 0.0), (0.0, 0.0, 0.0))
+        vp.update()
+        self._pump()
+        img = vp.grabFramebuffer()
+        self._pump(3)
+        self.assertFalse(img.isNull())
+        self.assertIsNone(vp._shader_error)
+        return img.convertToFormat(QtGui.QImage.Format_RGBA8888)
+
+    def _diff(self, first, second):
+        """(changed pixels, summed channel change)."""
+        self.assertEqual(first.size(), second.size())
+        count = total = 0
+        for y in range(first.height()):
+            a = bytes(first.constScanLine(y))
+            b = bytes(second.constScanLine(y))
+            for x in range(0, first.width() * 4, 4):
+                if a[x:x + 4] != b[x:x + 4]:
+                    count += 1
+                    total += sum(abs(a[x + i] - b[x + i])
+                                 for i in range(3))
+        return count, total
+
+    def _image(self, folder, name, paint, width=64, height=64):
+        from PySide6 import QtGui
+        img = QtGui.QImage(width, height, QtGui.QImage.Format_RGBA8888)
+        for y in range(height):
+            for x in range(width):
+                img.setPixelColor(x, y, QtGui.QColor(*paint(x, y)))
+        path = os.path.join(folder, name)
+        self.assertTrue(img.save(path), name)
+        return path
+
+    def _centre(self, img):
+        c = img.pixelColor(img.width() // 2, int(img.height() * 0.38))
+        return c.red(), c.green(), c.blue()
+
+    def test_mipmaps_anisotropy_memory_disk_hit_and_dedupe(self):
+        tc = texture_cache_mod
+        with tempfile.TemporaryDirectory() as tmp:
+            big = self._image(tmp, "big.png",
+                              lambda x, y: (x % 256, (y * 2) % 256,
+                                            128, 255), 256, 128)
+            original = Path(big).read_bytes()
+            vp = self._viewport(os.path.join(tmp, "cache"))
+            try:
+                self._render(vp, self._scene(
+                    {"maps": {"base_color": big}}))
+                (entry,) = vp._distinct_map_entries()
+                self.assertEqual(entry["mip_levels"], 9)
+                self.assertTrue(entry["mipmaps"])
+                self.assertEqual(entry["bytes"],
+                                 tc.gpu_texture_bytes(256, 128))
+                self.assertGreater(entry["bytes"], 256 * 128 * 4)
+                self.assertEqual(entry["anisotropy"],
+                                 vp._hardware_anisotropy())
+                self.assertEqual(entry["disk_cache"], "miss")
+                self.assertTrue(entry["disk_stored"])
+                self.assertEqual(Path(big).read_bytes(), original)
+                stats = vp.texture_cache_stats()
+                self.assertEqual(stats["disk_files"], 1)
+                self.assertGreater(stats["disk_bytes"], 0)
+                self.assertEqual(stats["image_gpu_bytes"], entry["bytes"])
+                self.assertEqual(vp.map_memory_bytes(), entry["bytes"])
+                # The next scene drops the card copy; the disk hits.
+                self._render(vp, self._scene(
+                    {"maps": {"base_color": big}}))
+                (entry,) = vp._distinct_map_entries()
+                self.assertEqual(entry["disk_cache"], "hit")
+                self.assertEqual(entry["upload_size"], (256, 128))
+                # Same bytes, another path, a colour and a data role:
+                # one card texture, counted once.
+                twin = os.path.join(tmp, "elsewhere.png")
+                Path(twin).write_bytes(original)
+                self._render(vp, self._scene({
+                    "roughness": 1.0,
+                    "maps": {"base_color": big, "roughness": twin}}))
+                self.assertEqual(len(vp._distinct_map_entries()), 1)
+                self.assertEqual(vp.map_memory_bytes(),
+                                 tc.gpu_texture_bytes(256, 128))
+                # Quality buckets keep their own upload and filtering.
+                vp._quality_level = 4
+                self._render(vp, self._scene(
+                    {"maps": {"base_color": big}}))
+                (entry,) = vp._distinct_map_entries()
+                self.assertEqual(entry["upload_size"], (64, 32))
+                self.assertEqual(entry["mip_levels"], 7)
+                self.assertEqual(entry["bytes"], 10924)
+                self.assertEqual(entry["anisotropy"],
+                                 tc.anisotropy_for_quality(
+                                     4, vp._hardware_anisotropy()))
+                vp._quality_level = 5
+                self._render(vp)
+                self.assertIn(((32, 16), 1.0),
+                              {(e["upload_size"], e["anisotropy"])
+                               for e in vp._distinct_map_entries()})
+                vp._quality_level = 0
+                # Non-power-of-two, then the card's own size limit:
+                # the upload shrinks, the warning says so, and the
+                # disk hit remembers both sizes.
+                npot = self._image(tmp, "npot.png",
+                                   lambda x, y: (200, 120, 40, 255),
+                                   100, 37)
+                self._render(vp, self._scene(
+                    {"maps": {"base_color": npot}}))
+                (entry,) = vp._distinct_map_entries()
+                self.assertEqual(entry["upload_size"], (100, 37))
+                self.assertEqual(entry["mip_levels"], 7)
+                self.assertEqual(entry["bytes"],
+                                 tc.gpu_texture_bytes(100, 37))
+                vp._gl_max_texture_size = 64
+                self._render(vp, self._scene(
+                    {"maps": {"base_color": big}}))
+                (entry,) = vp._distinct_map_entries()
+                self.assertTrue(entry["hardware_limited"])
+                self.assertEqual(entry["upload_size"], (64, 32))
+                self.assertTrue(any("past what this" in w
+                                    for w in vp.map_warnings()))
+                self._render(vp, self._scene(
+                    {"maps": {"base_color": big}}))
+                (entry,) = vp._distinct_map_entries()
+                self.assertEqual(entry["disk_cache"], "hit")
+                self.assertTrue(entry["hardware_limited"])
+                self.assertEqual(entry["original_size"], (256, 128))
+                vp._gl_max_texture_size = None
+                self.assertEqual(Path(big).read_bytes(), original)
+            finally:
+                self._close(vp)
+
+    def test_cache_invalidation_corrupt_rebuild_and_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = os.path.join(tmp, "cache")
+            vp = self._viewport(cache)
+            try:
+                # Same size, same mtime, different picture: the
+                # next paint alone must reload it.
+                bmp = self._image(tmp, "paint.bmp",
+                                  lambda x, y: (230, 30, 30, 255))
+                before = os.stat(bmp)
+                red = self._render(vp, self._scene(
+                    {"maps": {"base_color": bmp}}))
+                (entry,) = vp._distinct_map_entries()
+                first_hash = entry["content_hash"]
+                self._image(tmp, "paint.bmp",
+                            lambda x, y: (30, 30, 230, 255))
+                os.utime(bmp, ns=(before.st_atime_ns, before.st_mtime_ns))
+                after = os.stat(bmp)
+                self.assertEqual(after.st_size, before.st_size)
+                self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
+                self.assertNotEqual(after.st_ctime_ns, before.st_ctime_ns)
+                blue = self._render(vp)  # no set_scene
+                hashes = {e["content_hash"]
+                          for e in vp._distinct_map_entries()}
+                self.assertIn(first_hash, hashes)
+                self.assertEqual(len(hashes), 2)
+                self.assertGreater(self._centre(red)[0],
+                                   self._centre(red)[2] + 30)
+                self.assertGreater(self._centre(blue)[2],
+                                   self._centre(blue)[0] + 30)
+                # A corrupt cache file rebuilds with correct pixels,
+                # then hits again.
+                for name in os.listdir(cache):
+                    data = bytearray(Path(cache, name).read_bytes())
+                    data[-1] ^= 0xFF
+                    Path(cache, name).write_bytes(bytes(data))
+                again = self._render(vp, self._scene(
+                    {"maps": {"base_color": bmp}}))
+                (entry,) = vp._distinct_map_entries()
+                self.assertEqual(entry["disk_cache"], "miss")
+                self.assertGreater(self._centre(again)[2],
+                                   self._centre(again)[0] + 30)
+                self._render(vp, self._scene(
+                    {"maps": {"base_color": bmp}}))
+                (entry,) = vp._distinct_map_entries()
+                self.assertEqual(entry["disk_cache"], "hit")
+                # An unwritable cache still draws; an empty override
+                # turns the disk cache off.
+                blocker = os.path.join(tmp, "blocker")
+                Path(blocker).write_text("x")
+                vp._texture_cache_dir = os.path.join(blocker, "textures")
+                self._render(vp, self._scene(
+                    {"maps": {"base_color": bmp}}))
+                (entry,) = vp._distinct_map_entries()
+                self.assertEqual(entry["disk_cache"], "miss")
+                self.assertFalse(entry["disk_stored"])
+                vp._texture_cache_dir = ""
+                self._render(vp, self._scene(
+                    {"maps": {"base_color": bmp}}))
+                (entry,) = vp._distinct_map_entries()
+                self.assertEqual(entry["disk_cache"], "off")
+                self.assertIsNone(vp.texture_cache_stats()["cache_dir"])
+                vp._texture_cache_dir = cache
+                # Clear takes only this cache's own files.
+                Path(cache, "not-ours.txt").write_text("keep")
+                removed = texture_cache_mod.clear_cache(cache)
+                self.assertGreater(removed["removed_files"], 0)
+                self.assertTrue(Path(cache, "not-ours.txt").exists())
+            finally:
+                self._close(vp)
+
+    def test_procedural_wood_brick_relief_moves_with_light(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vp = self._viewport(os.path.join(tmp, "cache"))
+            try:
+                for style, extra in (
+                        ("wood_cathedral", {}),
+                        ("brick_stretcher", {"layout": "stretcher"})):
+                    with self.subTest(style=style):
+                        vp._procedural_detail_enabled = True
+                        on_l = self._render(vp, self._styled(
+                            style, self._LEFT, **extra))
+                        on_r = self._render(vp, self._styled(
+                            style, self._RIGHT, **extra))
+                        vp._procedural_detail_enabled = False
+                        off_l = self._render(vp, self._styled(
+                            style, self._LEFT, **extra))
+                        off_r = self._render(vp, self._styled(
+                            style, self._RIGHT, **extra))
+                        vp._procedural_detail_enabled = True
+                        d_l = self._diff(on_l, off_l)
+                        d_r = self._diff(on_r, off_r)
+                        # Real relief, not paint: the detail changes
+                        # plenty of pixels under each light, and its
+                        # own effect differs as the light moves.
+                        self.assertGreater(d_l[0], 500)
+                        self.assertGreater(d_r[0], 500)
+                        self.assertNotEqual(d_l[1], d_r[1])
+            finally:
+                vp._procedural_detail_enabled = True
+                self._close(vp)
+
+    def test_procedural_cache_sizes_overrides_and_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vp = self._viewport(os.path.join(tmp, "cache"))
+            try:
+                self._render(vp, self._styled("wood_cathedral",
+                                              self._LEFT))
+                (entry,) = vp._textures.values()
+                self.assertEqual(entry["size"], 256)
+                self.assertEqual(entry["mip_levels"], 9)
+                self.assertEqual(entry["disk_cache"], "miss")
+                self.assertGreater(entry["bake_seconds"], 0)
+                self.assertEqual(entry["bytes"], 349524)
+                self.assertEqual(entry["detail_bytes"], 2 * 349524)
+                self._render(vp, self._styled("wood_cathedral",
+                                              self._LEFT))
+                (entry,) = vp._textures.values()
+                self.assertEqual(entry["disk_cache"], "hit")
+                self.assertEqual(entry["bake_seconds"], 0.0)
+                # A second colour shares the one detail pair.
+                scene = self._styled("wood_cathedral", self._LEFT)
+                other = copy.deepcopy(scene["objects"][0])
+                other["id"] = "other"
+                other["position"] = [300.0, 0.0, 0.0]
+                other["material"]["base_color"] = "#3a2a18"
+                scene["objects"].append(other)
+                self._render(vp, scene)
+                self.assertEqual(len(vp._textures), 2)
+                self.assertEqual(len(vp._procedural_details), 1)
+                self.assertEqual(
+                    vp.texture_cache_stats()["procedural_gpu_bytes"],
+                    2 * 349524 + 2 * 349524)
+                vp._quality_level = 4
+                self._render(vp, self._styled("wood_cathedral",
+                                              self._LEFT))
+                self.assertEqual({e["size"]
+                                  for e in vp._textures.values()}, {64})
+                with vp.full_quality():
+                    self._render(vp)
+                self.assertEqual({e["size"]
+                                  for e in vp._textures.values()},
+                                 {64, 256})
+                vp._quality_level = 0
+                # The user's own maps override the generated detail
+                # role by role; no style, and a base map over a
+                # style, render pixel-identical either way.
+                flat = self._image(tmp, "flat-normal.png",
+                                   lambda x, y: (128, 128, 255, 255))
+                white = self._image(tmp, "white.png",
+                                    lambda x, y: (255, 255, 255, 255))
+                both = self._styled("wood_cathedral", self._LEFT,
+                                    maps={"normal": flat,
+                                          "roughness": white})
+                vp._procedural_detail_enabled = True
+                on = self._render(vp, copy.deepcopy(both))
+                vp._procedural_detail_enabled = False
+                self.assertEqual(self._diff(
+                    on, self._render(vp, copy.deepcopy(both)))[0], 0)
+                only = self._styled("wood_cathedral", self._LEFT,
+                                    maps={"normal": flat})
+                vp._procedural_detail_enabled = True
+                on = self._render(vp, copy.deepcopy(only))
+                vp._procedural_detail_enabled = False
+                self.assertGreater(self._diff(
+                    on, self._render(vp, copy.deepcopy(only)))[0], 100)
+                vp._procedural_detail_enabled = True
+                plain = self._render(vp, self._scene())
+                vp._procedural_detail_enabled = False
+                self.assertEqual(self._diff(
+                    plain, self._render(vp, self._scene()))[0], 0)
+                vp._procedural_detail_enabled = True
+                pic = self._image(tmp, "pic.png",
+                                  lambda x, y: (x * 4, y * 4, 128, 255))
+                mapped = self._render(vp, self._scene(
+                    {"maps": {"base_color": pic}}))
+                styled = self._render(vp, self._scene({
+                    "style": "wood_cathedral",
+                    "texture": "wood_cathedral",
+                    "maps": {"base_color": pic}}))
+                self.assertEqual(self._diff(mapped, styled)[0], 0)
+            finally:
+                vp._procedural_detail_enabled = True
+                self._close(vp)
+
+    def test_textured_glb_window_import_save_and_reload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._cache_env(os.path.join(tmp, "cache"))
+            source = os.path.join(tmp, "source")
+            project = os.path.join(tmp, "project")
+            os.makedirs(source)
+            os.makedirs(project)
+            b = glb_fixture.GlbBuilder()
+            images, textures_ = [], []
+            t_base = _tx2_add_texture(
+                b, images, textures_,
+                _tx_png_bytes((230, 30, 30, 255), 64, 64), name="crate")
+            t_mr = _tx2_add_texture(
+                b, images, textures_,
+                _tx2_png(2, 1, [(0, 200, 0, 255)] * 2), name="crate-mr")
+            b.materials.append({"name": "Crate", "pbrMetallicRoughness": {
+                "baseColorFactor": [1, 1, 1, 1], "metallicFactor": 1.0,
+                "roughnessFactor": 1.0,
+                "baseColorTexture": {"index": t_base},
+                "metallicRoughnessTexture": {"index": t_mr}}})
+            pos, nor, uv, idx = glb_fixture.box_verts(0.5)
+            mesh = b.add_mesh("Crate", [{
+                "attributes": {"POSITION": b.add_vec3(pos),
+                               "NORMAL": b.add_vec3(nor),
+                               "TEXCOORD_0": b.add_vec2(uv)},
+                "indices": b.add_indices(idx), "material": 0}])
+            b.set_scene([b.add_node("Crate", mesh=mesh)])
+            b.extras.update({"images": images, "textures": textures_})
+            glb = os.path.join(source, "crate.glb")
+            b.write(glb)
+            path = os.path.join(project, "scene.json")
+            scene_mod.save_scene(scene_mod.new_scene("Import"), path)
+            window = self.MainWindow(scene=scene_mod.load_scene(path),
+                                     scene_path=path)
+            window.resize(800, 600)
+            window.show()
+            self._pump()
+            try:
+                created = window.import_mesh_objects(
+                    meshio.parse(glb), 200.0)
+                self.assertEqual(len(created), 1)
+                self.assertEqual(window._last_import_texture_warnings, [])
+                obj = created[0]
+                obj["cast_shadow"] = False
+                obj["receive_shadow"] = False
+                maps = obj["material"]["maps"]
+                self.assertEqual(set(maps), {"base_color", "roughness",
+                                             "metalness"})
+                for stored in maps.values():
+                    self.assertTrue(stored.startswith("assets/textures/"))
+                    self.assertTrue(Path(project, stored).is_file())
+                window._select(None)
+                vp = window._viewport
+                vp.set_quality_mode("final")
+
+                def textured(scene):
+                    bare = copy.deepcopy(scene)
+                    bare["objects"][0]["material"]["maps"] = {}
+                    got = self._render(vp, scene, base=project)
+                    self.assertGreater(self._diff(
+                        got, self._render(vp, bare, base=project))[0],
+                        1000)
+                    return got
+                red = textured(window.scene)
+                self.assertGreater(self._centre(red)[0],
+                                   self._centre(red)[2] + 30)
+                # Saved and reloaded, it is still the textured crate,
+                # pointing at its own portable copies.
+                self.assertEqual(window._write_scene(path), [])
+                loaded = scene_mod.load_scene(path)
+                self.assertEqual(loaded["objects"][0]["material"]["maps"],
+                                 maps)
+                self.assertEqual(loaded["objects"][0]["mesh_file"],
+                                 obj["mesh_file"])
+                self.assertNotIn(source, Path(path).read_text())
+                textured(loaded)
+            finally:
+                window.close()
+                self._pump(4)
+
+    def test_dialog_cache_stats_and_clear_button(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._cache_env(os.path.join(tmp, "cache"))
+            big = self._image(tmp, "big.png",
+                              lambda x, y: (x % 256, (y * 2) % 256,
+                                            128, 255), 256, 128)
+            original = Path(big).read_bytes()
+            window = self.MainWindow(scene=self._scene(
+                {"maps": {"base_color": big}}))
+            window.resize(1366, 768)
+            window.show()
+            self._pump()
+            try:
+                window._select("box")
+                window._viewport.set_quality_mode("final")
+                self._pump()
+                self.assertFalse(
+                    window._viewport.grabFramebuffer().isNull())
+                before = copy.deepcopy(window.scene)
+                dialog = window._build_image_maps_dialog()
+                dialog.show()
+                self._pump()
+                window._update_image_maps_status()
+                text = window._image_maps_status.text()
+                self.assertLessEqual(dialog.width(), 1366)
+                self.assertLessEqual(dialog.height(), 768)
+                for needle in ("Graphics card:", "mipmaps included",
+                               "Saved texture cache:",
+                               "Anisotropic filtering"):
+                    self.assertIn(needle, text)
+                self.assertEqual(window._image_maps_clear_cache_btn.text(),
+                                 "Clear texture cache")
+                window._image_maps_clear_cache_btn.click()
+                self._pump(4)
+                self.assertIn("empty", window._image_maps_status.text())
+                # Clearing a cache is not an edit, and the original
+                # picture was never in it.
+                self.assertEqual(window.scene, before)
+                self.assertEqual(len(window._undo_stack), 0)
+                self.assertFalse(window.isWindowModified())
+                self.assertEqual(Path(big).read_bytes(), original)
+            finally:
+                window.close()
+                self._pump(4)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,12 @@ Five programs, all GLSL 330:
   (TX — base colour, normal, roughness, metalness, AO, alpha cutout,
   emissive), every one gated on its own flag uniform so a material
   with no maps runs the original math in the original order and
-  renders pixel-identical.
+  renders pixel-identical. TX2 adds the procedural styles' generated
+  surface detail (a normal and a roughness image baked from the same
+  pattern grid as the colour) on units 9-10, behind its own flags
+  the same way: it samples wherever the style's colour sampled, a
+  user's image map overrides it role by role, and a material with
+  no style changes no pixel.
 - ``depth``: vertex-only program for the shadow pass (T5). Renders
   the scene from the key light's viewpoint into the depth map; the
   FBO has no color attachment, so the fragment shader is empty.
@@ -126,6 +131,18 @@ uniform vec2 uMapScale;
 uniform float uMapRotation;
 uniform float uAlphaCutoff;
 uniform float uEmissiveStrength;
+// Generated procedural detail (TX2): the style's own normal and
+// roughness images, baked from the pattern grid that coloured it
+// (textures.py), on units 9 and 10. One flag a role, and the flags
+// are only ever raised while the style itself is the albedo — a
+// base colour map replaces the style whole, and a user's normal or
+// roughness map overrides that role's generated detail. The gates
+// below say all of that again in the shader, so no caller can raise
+// a flag into a material the detail does not belong on.
+uniform sampler2D uProcNormal;
+uniform sampler2D uProcRoughness;
+uniform int uUseProceduralNormal;
+uniform int uUseProceduralRoughness;
 
 out vec4 FragColor;
 
@@ -586,6 +603,12 @@ void main() {
                 + uHasMetalnessMap + uHasAOMap + uHasAlphaMap
                 + uHasEmissiveMap;
     vec2 mUV = hasMaps > 0 ? mapUV() : vUV;
+    // Where the procedural style sampled (TX2), so its generated
+    // detail lands in register with its colour: the mesh UVs for
+    // solid, the layout's own coordinates for boards, slabs, and
+    // bonds. Only the style branch below writes it, and only the
+    // detail gates read it.
+    vec2 procUV = vUV;
     float baseAlpha = 1.0;
     if (uHasBaseColorMap == 1) {
         // A base colour map replaces the albedo outright — it is not
@@ -605,6 +628,7 @@ void main() {
             albedo = texture(uTex, vUV).rgb;
         } else {
             vec3 lay = layoutSample(vLocalPos, uLayoutMode, uLayoutSize);
+            procUV = lay.xy;
             albedo = texture(uTex, lay.xy).rgb * lay.z;
         }
     }
@@ -613,6 +637,19 @@ void main() {
         // sets ship for this API; raw numbers, never sRGB-decoded.
         N = perturbNormal(N, mUV,
                           texture(uMapNormal, mUV).rgb * 2.0 - 1.0);
+    } else if (uUseProceduralNormal == 1 && uUseTexture == 1
+               && uHasBaseColorMap == 0) {
+        // The style's generated relief (TX2), through the same
+        // derivative tangent frame a painted normal map uses, at
+        // the coordinates the colour sampled. The gate is uniforms
+        // only, so the derivatives are well-defined; at a layout
+        // joint the coordinates jump, the frame there is the
+        // joint's own, and perturbNormal keeps the geometric
+        // normal wherever the frame degenerates. A user's normal
+        // map took the branch above, so generated detail never
+        // bends a surface the user already described.
+        N = perturbNormal(N, procUV,
+                          texture(uProcNormal, procUV).rgb * 2.0 - 1.0);
     }
     // A roughness floor keeps the GGX denominator sane; a perfectly
     // smooth surface would be a mirror with an infinitely tight lobe.
@@ -623,6 +660,17 @@ void main() {
         // map at 0.6 is 0.6 and the slider still means something
         // with a map on. The same floor as above.
         roughness = clamp(uRoughness * texture(uMapRoughness, mUV).r,
+                          0.05, 1.0);
+    } else if (uUseProceduralRoughness == 1 && uUseTexture == 1
+               && uHasBaseColorMap == 0) {
+        // The style's generated roughness detail (TX2) varies the
+        // slider, never replaces it: the image stores 0.5 for the
+        // slider exactly, and 0.6 is textures.py's
+        // PROCEDURAL_ROUGHNESS_SWING, so the stored 0..1 can reach
+        // 0.7x to 1.3x of what the user set — mortar rougher than
+        // brick, rust rougher than metal, the number still theirs.
+        float detail = texture(uProcRoughness, procUV).r;
+        roughness = clamp(roughness * (1.0 + (detail - 0.5) * 0.6),
                           0.05, 1.0);
     }
     if (uHasMetalnessMap == 1) {

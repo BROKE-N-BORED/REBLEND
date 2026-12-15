@@ -1,8 +1,9 @@
 """Procedural textures. No image files anywhere.
 
 The pattern functions are pure Python (no Qt) so they can be unit-tested
-headless; build_qimage turns a pattern into a small QImage the viewport
-binds as an OpenGL texture. Patterns modulate the material's base color:
+headless; build_procedural_qimages turns a pattern into the QImages
+the viewport binds as OpenGL textures (build_qimage, the colour
+alone, stays for callers that want just that). Patterns modulate the material's base color:
 each pattern returns a brightness factor, and pattern_rgb multiplies the
 base color by it. The pattern is the structure (grain, veins, courses);
 the color is the material's, so the same style reads differently on a
@@ -11,11 +12,12 @@ brown box than on a grey one.
 PO1: the library is a registry of styles in families (STYLES), each
 style carrying its family, its plain-words display name, its parameter
 defaults, and which layouts (PO4) and wear (PO5) apply to it. Adding a
-style is data + one pattern function: add an entry to STYLES and a
-function to _PATTERNS — nothing else needs to know about it. The
-material dict stores the style key (see scene.py); the three pre-PO1
-texture names still resolve through LEGACY_TEXTURE_MAP, so old scenes
-load with the matching new style and render exactly as before.
+style is data + one pattern function: add an entry to STYLES, a
+function to _PATTERNS, and a DETAIL_PROFILES entry for its surface
+detail — nothing else needs to know about it. The material dict
+stores the style key (see scene.py); the three pre-PO1 texture names
+still resolve through LEGACY_TEXTURE_MAP, so old scenes load with
+the matching new style.
 
 F-COLOR: each style also carries its look — the base color its name
 promises (oak is brown, brick is red-brown, marble is near-white),
@@ -26,6 +28,16 @@ applies the look when a material names a style but carries no
 explicit color of its own, and the texture picker applies it on
 pick. An explicit base color always wins, so old scenes and a
 user's custom colors are untouched.
+
+TX2: a style is no longer one flat 128-pixel colour tile. The same
+pattern grid that colours the tile also bakes its surface detail —
+a tangent-space normal image (the pattern read as a height field)
+and a roughness-detail image — so wood grain, brick courses, and
+canvas weave catch a moving light instead of being painted on.
+The bake size follows the viewport's quality ladder
+(PROCEDURAL_SIZES), the viewport caches the bakes on the card and
+on disk (texture_cache.py), and a user's own normal or roughness
+image map always overrides the generated detail for that role.
 """
 from __future__ import annotations
 
@@ -299,7 +311,8 @@ TEXTURE_NAMES = ("none",) + tuple(STYLES)
 
 # Pre-PO1 texture names and the style each one became. The old
 # pattern code moved into the matching style's function unchanged,
-# so an old scene renders exactly as before.
+# so an old scene keeps its exact colour pattern (TX2 adds the
+# generated surface detail over it, like any styled material).
 LEGACY_TEXTURE_MAP = {
     "wood_grain": "wood_cathedral",
     "brushed_metal": "metal_brushed",
@@ -931,3 +944,276 @@ def build_qimage(name, base_rgb, size=256, wood_strength=None,
                                   params, layout)
             img.setPixel(x, y, qRgb(int(r * 255), int(g * 255), int(b * 255)))
     return img
+
+
+# -- generated surface detail (TX2) -----------------------------------
+# One pattern grid, three images: the colour the style always had,
+# a normal image from the pattern read as a height field, and a
+# roughness-detail image. The detail is derived, never painted
+# separately, so it can never disagree with the colour — a knob
+# that moves the rings moves the relief with them, and a style
+# whose strength knob is at 0 bakes flat detail, because a flat
+# pattern has no surface to catch the light.
+#
+# The bake size per viewport quality level (six rungs, the same
+# halving the image-map upload buckets use). 256 at full quality
+# and every export is four times the pixels of the old 128 tile.
+# It is a measured choice, not a cap on anything the user owns —
+# build_procedural_qimages bakes any size it is asked for: in the
+# sandbox a 256 grid costs about 0.1-1.3 s a style in Python
+# (knotty pine, with its four knot centres a pixel, is the slow
+# one), while 512 measured 0.35-5.1 s a style, which is a first
+# paint an 8 GB machine would feel scene by scene. The disk cache
+# (texture_cache.py) means even the 256 price is paid once a style,
+# knob set, and size, not once a launch.
+PROCEDURAL_SIZES = (256, 128, 128, 64, 64, 32)
+
+# How hard the roughness detail may swing the material's own
+# roughness. The detail image stores 0.5 for "the slider, exactly"
+# and the shader multiplies by 1 + (detail - 0.5) * this — so the
+# stored 0..1 can reach 0.7x to 1.3x of the slider, and the slider
+# always still means what it says. The shader hardcodes the same
+# 0.6 (shaders.py); the two must stay equal.
+PROCEDURAL_ROUGHNESS_SWING = 0.6
+
+# Per style: (relief, roughness gain). Relief multiplies the height
+# field's slope in UV space before it becomes a normal, so the same
+# style reads with the same depth at every bake size; the gain turns
+# a pattern deviation into roughness detail around the neutral 0.5.
+# Both were set from the measured pattern slopes at 256, not by
+# taste alone: brick's mortar step and marble's vein edges are
+# near-vertical in the pattern (a 90th-percentile slope of about 82
+# and 13), so their relief is small and the step still reads as a
+# real edge, while wood's gentle rings (about 3) need a far larger
+# multiplier to catch light at all. The first cut of these numbers
+# was about three times deeper and the renders said so: wood read
+# as carved grooves (the wavy stripes T6 had already tamed in the
+# colour) and canvas as a checkerboard, so the relief came down to
+# what a moving light shows without the surface shouting. Brick
+# kept its edge, and marble, brushed and galvanised metal, and
+# granite stay subtle, the way those surfaces are. Every style in STYLES has a profile — the
+# suite can pin that, so a new style cannot ship flat by accident.
+DETAIL_PROFILES = {
+    "wood_cathedral": (0.04, 4.0),
+    "wood_knotty_pine": (0.05, 2.5),
+    "wood_burl": (0.015, 2.0),
+    "wood_weathered": (0.03, 2.5),
+    "stone_granite": (0.01, 2.0),
+    "stone_limestone": (0.04, 2.0),
+    "stone_marble_carrara": (0.008, 0.8),
+    "stone_slate": (0.03, 2.0),
+    "brick_stretcher": (0.012, 1.0),
+    "concrete_raw": (0.025, 2.5),
+    "concrete_aged": (0.05, 2.0),
+    "metal_brushed": (0.008, 1.5),
+    "metal_rusted": (0.04, 2.5),
+    "metal_galvanised": (0.015, 1.5),
+    "fabric_canvas": (0.015, 1.5),
+    "fabric_wool_loop": (0.04, 1.5),
+    "fabric_leather": (0.04, 2.0),
+    "ground_lawn": (0.015, 1.5),
+    "ground_soil": (0.025, 2.5),
+    "ground_sand": (0.015, 2.0),
+}
+
+
+def procedural_size_for_quality(level):
+    """The procedural bake size at a viewport quality level: 256 at
+    level 0 (full quality and every export), halving down the
+    ladder. A level outside the ladder clamps to its nearest rung."""
+    try:
+        level = int(level)
+    except (TypeError, ValueError):
+        level = 0
+    level = max(0, min(len(PROCEDURAL_SIZES) - 1, level))
+    return PROCEDURAL_SIZES[level]
+
+
+def detail_profile(style):
+    """A style's (relief, roughness gain). "none" and unknown styles
+    are flat — (0.0, 0.0) — so a style-less bake can never invent
+    detail."""
+    return DETAIL_PROFILES.get(resolve_style(style), (0.0, 0.0))
+
+
+def pattern_grid(name, size, wood_strength=None, params=None,
+                  layout=None):
+    """The pattern factor at every texel of a size x size bake, as
+    rows of floats. The knobs merge once and the pattern function
+    runs directly — pattern_factor merges a dict a call, which is
+    right for one sample and wasteful for 65,536 of them — but the
+    merge, the wood-strength override, the brick bond, and the
+    texel positions (x / (size - 1), build_qimage's own) are
+    exactly pattern_factor's, so the grid and the single samples
+    can never disagree."""
+    style = resolve_style(name)
+    if style == "none":
+        return [[1.0] * size for _ in range(size)]
+    merged = merged_params(style, params)
+    if wood_strength is not None and style == "wood_cathedral":
+        merged["strength"] = float(wood_strength)
+    if style == "brick_stretcher":
+        bond = resolve_layout(style, layout) if layout is not None \
+            else "stretcher"
+        pattern = lambda u, v: _brick_stretcher(u, v, merged, bond)  # noqa: E731
+    else:
+        function = _PATTERNS[style]
+        pattern = lambda u, v: function(u, v, merged)  # noqa: E731
+    span = max(1, size - 1)
+    return [[pattern(x / span, y / span) for x in range(size)]
+            for y in range(size)]
+
+
+def _detail_fields(style, factor):
+    """(height, roughness source) for one pattern factor — higher
+    roughness source means rougher. For most styles the pattern is
+    already the surface: the bright parts stand up (canvas thread
+    tops, sand ripple crests, slate layers), the dark parts sit
+    down and hold the dirt (wood grain, concrete pits, leather
+    creases, marble veins), so height is the factor and roughness
+    runs against it. Two styles lie about that and are named here:
+
+    - Brick: the mortar is the bright part (the pattern returns
+      exactly 1.02 for it) but it is the recessed, rough part, so
+      mortar sits at height 0 and rougher than any brick. A brick's
+      own tone lifts it a little, so courses sit at slightly
+      different depths the way laid bricks do, flat within a brick.
+    - Rusted metal: the dark rust is a crust standing proud of the
+      metal and far rougher than it, so both fields run against
+      the factor.
+    """
+    if style == "brick_stretcher":
+        if factor == 1.02:
+            return 0.0, 1.0
+        return 0.65 + (factor - 0.86) * 0.5, 0.45 + (0.86 - factor) * 0.5
+    if style == "metal_rusted":
+        return 0.90 - factor, 0.90 - factor
+    return factor, -factor
+
+
+def _detail_grids(name, grid):
+    """(normals, roughness) from one pattern grid: rows of encoded
+    tangent-space normals ((r, g, b) in 0..1, flat is
+    (0.5, 0.5, 1.0)) and rows of roughness detail (0.5 is the
+    material's own slider, exactly).
+
+    The normal is the height field's central difference, scaled
+    back into UV space (a texel step is 1/size of the tile) and by
+    the style's relief, so the depth reads the same at every bake
+    size. Brick wraps its differences — the bonds tile, so a course
+    crossing the tile edge keeps its edge — and every other style
+    replicates the border texel, because those patterns do not
+    tile and a wrapped difference would bake a one-texel cliff
+    where the pattern's two unrelated edges meet. The green channel
+    follows the tile's own v: the procedural images upload
+    unflipped (the colour always has), v grows down the rows, and
+    the shader's tangent frame solves its bitangent from that same
+    v, so the relief lights the way the pattern was baked.
+
+    Roughness detail centres on the grid's own mean, so the style
+    varies around the slider instead of dragging it: a style whose
+    pattern sits dark overall does not come out rougher than the
+    user set, only unevenly rough."""
+    style = resolve_style(name)
+    relief, gain = detail_profile(style)
+    size = len(grid)
+    fields = [[_detail_fields(style, factor) for factor in row]
+              for row in grid]
+    heights = [[field[0] for field in row] for row in fields]
+    rough = [[field[1] for field in row] for row in fields]
+    mean = sum(sum(row) for row in rough) / max(1, size * size)
+    wrap = style == "brick_stretcher"
+
+    def height_at(x, y):
+        if wrap:
+            return heights[y % size][x % size]
+        return heights[max(0, min(size - 1, y))][max(0, min(size - 1, x))]
+
+    normals = []
+    roughness = []
+    for y in range(size):
+        normal_row = []
+        rough_row = []
+        for x in range(size):
+            # Central difference over two texels, back in UV space.
+            slope_u = (height_at(x + 1, y) - height_at(x - 1, y)) \
+                * size / 2.0 * relief
+            slope_v = (height_at(x, y + 1) - height_at(x, y - 1)) \
+                * size / 2.0 * relief
+            length = math.sqrt(slope_u * slope_u + slope_v * slope_v
+                               + 1.0)
+            normal_row.append((-slope_u / length * 0.5 + 0.5,
+                               -slope_v / length * 0.5 + 0.5,
+                               1.0 / length * 0.5 + 0.5))
+            rough_row.append(max(0.0, min(1.0, 0.5 + (rough[y][x] - mean)
+                                          * gain)))
+        normals.append(normal_row)
+        roughness.append(rough_row)
+    return normals, roughness
+
+
+def procedural_detail_grid(name, size=256, wood_strength=None,
+                           params=None, layout=None):
+    """A style's generated detail as pure data: (normals, roughness)
+    rows, as _detail_grids spells them. No Qt, so every style's
+    relief is testable headless."""
+    size = max(1, int(size))
+    return _detail_grids(name, pattern_grid(
+        name, size, wood_strength, params, layout))
+
+
+def build_procedural_qimages(name, base_rgb, size=256,
+                             wood_strength=None, params=None,
+                             layout=None, grid=None,
+                             kinds=("color", "normal", "roughness")):
+    """Bake a style: QImages by kind ("color", "normal",
+    "roughness") from one pattern grid, so the three can never
+    disagree and the pattern runs once. The colour is
+    build_qimage's own pixels at this size (same texel positions,
+    same truncation), only in RGBA; the normal and roughness are
+    the TX2 detail above.
+
+    A caller that already holds the grid (the viewport keeps one a
+    style for the scene, so oak in four stains runs the pattern
+    once) passes it in, and kinds names only the images actually
+    missing — a new colour of a baked style is one multiplication
+    pass, not a rebake. Qt import kept local, as build_qimage keeps
+    it."""
+    from PySide6.QtGui import QImage
+    size = max(1, int(size))
+    if grid is None:
+        grid = pattern_grid(name, size, wood_strength, params, layout)
+    wanted = [kind for kind in ("color", "normal", "roughness")
+              if kind in kinds]
+    normals = roughness = None
+    if "normal" in wanted or "roughness" in wanted:
+        normals, roughness = _detail_grids(name, grid)
+    data = {kind: bytearray(size * size * 4) for kind in wanted}
+    at = 0
+    for y in range(size):
+        for x in range(size):
+            if "color" in data:
+                factor = grid[y][x]
+                for channel in range(3):
+                    data["color"][at + channel] = int(
+                        max(0.0, min(1.0,
+                                     base_rgb[channel] * factor)) * 255)
+                data["color"][at + 3] = 255
+            if "normal" in data:
+                for channel in range(3):
+                    data["normal"][at + channel] = int(
+                        max(0.0, min(1.0, normals[y][x][channel]))
+                        * 255 + 0.5)
+                data["normal"][at + 3] = 255
+            if "roughness" in data:
+                value = int(roughness[y][x] * 255 + 0.5)
+                data["roughness"][at] = value
+                data["roughness"][at + 1] = value
+                data["roughness"][at + 2] = value
+                data["roughness"][at + 3] = 255
+            at += 4
+    return {
+        kind: QImage(bytes(raw), size, size, size * 4,
+                     QImage.Format_RGBA8888).copy()
+        for kind, raw in data.items()
+    }

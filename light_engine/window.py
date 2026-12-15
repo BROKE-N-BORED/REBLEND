@@ -1166,6 +1166,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._image_maps_spins = {}
         self._image_maps_spin_shown = {}
         self._image_maps_status = None
+        self._image_maps_clear_cache_btn = None
         # The centre-pane shortcuts (W/E/R/Q): the wheel disables
         # them while a text field inside it has focus, so typing
         # in the search box never switches the gizmo.
@@ -3857,6 +3858,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self._image_maps_status.setWordWrap(True)
         layout.addWidget(self._image_maps_status)
         row = QtWidgets.QHBoxLayout()
+        # TX2: the disk cache is the user's disk, so its size is
+        # shown above and clearing it is one click here — no folder
+        # to hunt down, no terminal. It deletes only the copies the
+        # program made for itself.
+        clear_cache = QtWidgets.QPushButton("Clear texture cache")
+        clear_cache.setToolTip(
+            "Delete the saved texture copies on disk, so pictures "
+            "and built-in styles load faster next time. Your own "
+            "images and your scene are not touched, and copies are "
+            "made again as they are needed.")
+        clear_cache.clicked.connect(self._clear_texture_cache)
+        self._image_maps_clear_cache_btn = clear_cache
+        row.addWidget(clear_cache)
         row.addStretch(1)
         close = QtWidgets.QPushButton("Close")
         close.clicked.connect(dialog.close)
@@ -3914,6 +3928,14 @@ class MainWindow(QtWidgets.QMainWindow):
             box.setEnabled(obj is not None)
         self._update_image_maps_status()
 
+    @staticmethod
+    def _texture_size_words(size):
+        """One measured texture size in plain words."""
+        size = int(size or 0)
+        if size >= 1024 * 1024:
+            return "%.1f MB" % (size / (1024 * 1024))
+        return "%d KB" % round(size / 1024)
+
     def _update_image_maps_status(self):
         if self._image_maps_status is None:
             return
@@ -3921,18 +3943,65 @@ class MainWindow(QtWidgets.QMainWindow):
             self._image_maps_status.setText("Select an object first.")
             return
         lines = []
-        memory = getattr(self._viewport, "map_memory_bytes", None)
-        if callable(memory):
-            size = memory()
-            shown = ("%.1f MB" % (size / (1024 * 1024))
-                     if size >= 1024 * 1024
-                     else "%d KB" % round(size / 1024))
+        stats = getattr(self._viewport, "texture_cache_stats", None)
+        if callable(stats):
+            # TX2: the measured cost, whole — the card with mipmaps
+            # in every number, the saved copies on disk, and the
+            # filtering this card really gives. A size, never a
+            # limit: nothing here refuses a big picture.
+            measured = stats()
+            words = self._texture_size_words
             lines.append(
-                f"Image maps loaded in the viewport: {shown}.")
+                f"Graphics card: {words(measured['gpu_bytes'])} of "
+                f"textures (image maps "
+                f"{words(measured['image_gpu_bytes'])}, built-in "
+                f"styles {words(measured['procedural_gpu_bytes'])}), "
+                f"mipmaps included.")
+            if measured["cache_dir"] is None:
+                cache_line = "Saved texture cache is off."
+            elif measured["disk_files"]:
+                files = measured["disk_files"]
+                cache_line = (
+                    f"Saved texture cache: "
+                    f"{words(measured['disk_bytes'])} in {files} "
+                    f"file{'s' if files != 1 else ''}, so pictures "
+                    f"and styles load faster next time.")
+            else:
+                cache_line = "Saved texture cache is empty."
+            if measured["anisotropy_max"] is not None:
+                if measured["anisotropy_max"] > 1.0:
+                    cache_line += (
+                        f" Anisotropic filtering "
+                        f"{measured['anisotropy']:g}x at this quality, "
+                        f"so surfaces at an angle stay sharp.")
+                else:
+                    cache_line += (
+                        " This graphics card does not offer "
+                        "anisotropic filtering, so mipmaps do that "
+                        "work alone.")
+            lines.append(cache_line)
         warnings = getattr(self._viewport, "map_warnings", None)
         if callable(warnings):
             lines.extend(str(warning) for warning in warnings())
         self._image_maps_status.setText("\n".join(lines))
+
+    def _clear_texture_cache(self):
+        """The dialog's Clear texture cache button (TX2): delete the
+        saved copies on disk and say what went. Not scene work — no
+        undo step, no modified flag, the textures on screen stay,
+        and the user's own images were never in the cache."""
+        clear = getattr(self._viewport, "clear_texture_cache", None)
+        if not callable(clear):
+            return None
+        removed = clear()
+        files = removed["removed_files"]
+        self.statusBar().showMessage(
+            f"Texture cache cleared: {files} "
+            f"file{'s' if files != 1 else ''}, "
+            f"{self._texture_size_words(removed['removed_bytes'])}. "
+            f"Copies are made again as they are needed.")
+        self._update_image_maps_status()
+        return removed
 
     def _choose_material_map(self, role):
         """The file picker for one map row. Nothing is picked by
@@ -5131,6 +5200,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 f"Could not make the assets folder: {exc}")
             return []
         objects = meshio_mod.build(parsed, scale)
+        # TX2: embedded/external textures become portable scene
+        # copies before objects are created; warnings are kept for
+        # the import dialog path and never stop geometry import.
+        self._last_import_texture_warnings = list(
+            meshio_mod.materialize_import_textures(objects, base))
         stem = os.path.splitext(os.path.basename(parsed["source"]))[0]
         used = set()
         written = []
@@ -5221,9 +5295,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 f"Imported {len(created)} object(s), "
                 f"{report['triangles']:,} triangles from "
                 f"{os.path.basename(path)}")
-            if report["warnings"]:
+            warnings = list(report["warnings"])
+            for warning in getattr(
+                    self, "_last_import_texture_warnings", []):
+                if warning not in warnings:
+                    warnings.append(warning)
+            if warnings:
                 QtWidgets.QMessageBox.information(
-                    self, "Import warnings", "\n".join(report["warnings"]))
+                    self, "Import warnings", "\n".join(warnings))
         else:
             self.statusBar().showMessage("Nothing was imported")
 

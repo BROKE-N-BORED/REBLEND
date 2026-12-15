@@ -12,6 +12,14 @@ report before the user picks a scale: parse(path) reads the file
 (scale is NOT applied yet), build(parsed, scale) turns the groups
 into mesh dicts with positions scaled. import_mesh is parse +
 build in one call.
+
+Textures (TX2) ride through parse and build as internal
+``texture_refs`` on each item (paths for external images, bytes for
+embedded ones, plus any conversion the format change forces), so
+nothing is written while the user is still looking at the report.
+materialize_import_textures(items, scene_dir) is the step that
+copies them into the scene's assets/textures folder and sets each
+material's maps; the window calls it once the import is committed.
 """
 from __future__ import annotations
 
@@ -19,6 +27,7 @@ import os
 
 from . import meshio_glb
 from . import meshio_obj
+from . import texture_io
 
 # .obj files are usually in meters or unitless; Reblend works in cm.
 DEFAULT_SCALE = 100.0
@@ -63,6 +72,16 @@ def import_mesh(path, scale=DEFAULT_SCALE):
     into mesh dicts with positions scaled by `scale`."""
     parsed = parse(path)
     return build(parsed, scale), parsed["report"]
+
+
+def materialize_import_textures(items, scene_dir):
+    """Copy built items' texture references into
+    ``<scene_dir>/assets/textures``, set each material's portable
+    ``maps``, drop the internal references, and return plain
+    warnings (a missing, corrupt, or unsupported image skips that
+    one map, never the import). Identical bytes land on one file
+    however many objects share them."""
+    return texture_io.materialize_import_textures(items, scene_dir)
 
 
 def _sanitize(name):

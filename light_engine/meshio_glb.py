@@ -1,5 +1,6 @@
-"""glTF 2.0 binary (.glb) import (T9) and export (T11). Stdlib only,
-no Qt.
+"""glTF 2.0 binary (.glb) import (T9) and export (T11), textures
+included (TX2). No Qt at import time: image decoding is lazy, in
+texture_io, and unconverted PNG/JPEG work without it.
 
 Parses the binary container (12-byte header, JSON chunk, BIN chunk),
 reads mesh primitives (POSITION, NORMAL, TEXCOORD_0, indices), node
@@ -31,8 +32,11 @@ decompose — shear, a reflection, or a zero scale — is baked into the
 vertices instead, with the triangle winding flipped for a reflection
 so computed normals still point outward.
 
-Skins, animations, cameras, lights, and textures/images are skipped
-with a warning naming them, never fatal. A malformed file raises
+Textures import (TX2): every core slot, embedded, data URI, or a
+relative local file, carried as internal references until
+meshio.materialize_import_textures copies them into the scene.
+Skins, animations, cameras, and lights are skipped with a warning
+naming them, never fatal. A malformed file raises
 ValueError with a plain message naming the problem — never a
 traceback to the user, never a crash. Unknown JSON fields are ignored.
 
@@ -55,21 +59,28 @@ the object's local space and the transform rides on the node as
 TRS (translation / rotation quaternion / scale), conjugated into
 Y-up meters — the inverse of the import conversion — so a
 re-import restores the object's own position/rotation/scale.
-Materials carry baseColorFactor, metallicFactor, and
-roughnessFactor; procedural textures do not export (there are no
-image textures in scene v2). Export scale defaults to 0.01
+Materials carry their factors and their image maps embedded
+(TX2): base colour with any cutout in its alpha, normal, packed
+metallic-roughness, occlusion, and emissive, deduped by bytes,
+with KHR_texture_transform when the shared placement is not the
+identity. Procedural styles have no image and do not export. Export scale defaults to 0.01
 (cm -> m), the mirror of the import default, so export-then-import
 round-trips the geometry.
 """
 from __future__ import annotations
 
+import base64
+import copy
 import json
 import math
 import os
 import struct
+import urllib.parse
 
 from . import geometry as geometry_mod
+from . import image_maps as image_maps_mod
 from . import meshfile as meshfile_mod
+from . import texture_io
 
 DEFAULT_COLOR = "#b0b0b0"
 
@@ -400,62 +411,500 @@ def _decompose(matrix):
 
 # ------------------------------------------------------------ parse
 
-def _material_for(gltf, index, warnings, mesh_name):
-    """A Reblend material dict for a glTF material index (or the
-    default gray when the primitive has no material). Texture slots
-    warn once per material — textures are skipped, only the base
-    color is used."""
+# ------------------------------------------------------------ textures
+
+def _finite(value, default=None):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    value = float(value)
+    return value if math.isfinite(value) else default
+
+
+def _numbers(value, count, default):
+    if not isinstance(value, (list, tuple)):
+        return None
+    out = []
+    for i in range(count):
+        number = _finite(value[i] if i < len(value) else None,
+                         default[i] if i >= len(value) else None)
+        if number is None:
+            return None
+        out.append(number)
+    return out
+
+
+def _transform_matrix(scale, rotation_degrees):
+    """The linear part of Reblend's shared map placement (the
+    shader's mapUV): scale, then the rotation the sample
+    coordinates turn by, R(-rotation) * S."""
+    c = math.cos(math.radians(rotation_degrees))
+    s = math.sin(math.radians(rotation_degrees))
+    return [[c * scale[0], s * scale[1]],
+            [-s * scale[0], c * scale[1]]]
+
+
+def _khr_to_reblend_transform(offset, rotation, scale):
+    """A KHR_texture_transform (offset, radians, scale) as Reblend's
+    shared placement.
+
+    glTF applies ``T(offset) * R(rotation) * S(scale)`` about the
+    origin, with v counted down from the top of the image. Reblend
+    scales and rotates about the centre (0.5, 0.5), then offsets,
+    with v counted up from the bottom, and the imported vertices
+    already carry the v flip. Conjugating the glTF affine by that
+    flip (F(x, y) = (x, 1 - y)) turns R(rotation) into the shader's
+    R(-rotation) and leaves the scale alone, so the stored rotation
+    is the glTF angle in degrees and only the offset moves: it
+    absorbs the flip and the change of pivot from origin to centre.
+    """
+    degrees = math.degrees(rotation)
+    m = _transform_matrix(scale, degrees)
+    # Constant term of F * (glTF affine) * F.
+    constant = [-m[0][1] + offset[0], -m[1][1] - offset[1] + 1.0]
+    return {
+        "offset": [constant[i] - 0.5 + (m[i][0] + m[i][1]) * 0.5
+                   for i in range(2)],
+        "scale": [float(scale[0]), float(scale[1])],
+        "rotation": degrees,
+    }
+
+
+def _reblend_to_khr_transform(transform):
+    """Reblend's shared placement as a KHR_texture_transform dict:
+    the exact inverse of _khr_to_reblend_transform, flip and pivot
+    included, so an export samples the same texels the viewport
+    does and a re-import lands on the stored numbers."""
+    transform = image_maps_mod.normalize_map_transform(transform)
+    scale = transform["scale"]
+    m = _transform_matrix(scale, transform["rotation"])
+    constant = [0.5 + transform["offset"][i] - (m[i][0] + m[i][1]) * 0.5
+                for i in range(2)]
+    return {
+        "offset": [constant[0] + m[0][1],
+                   -constant[1] - m[1][1] + 1.0],
+        "rotation": math.radians(transform["rotation"]),
+        "scale": [float(scale[0]), float(scale[1])],
+    }
+
+
+def _same_transform(first, second):
+    values = lambda t: (list(t["offset"]) + list(t["scale"])
+                        + [t["rotation"]])
+    return all(abs(a - b) <= 1e-6
+               for a, b in zip(values(first), values(second)))
+
+
+def _is_identity_transform(transform):
+    return _same_transform(
+        image_maps_mod.normalize_map_transform(transform),
+        image_maps_mod.DEFAULT_MAP_TRANSFORM)
+
+
+_MIME_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg",
+                    "image/webp": ".webp"}
+
+
+def _image_descriptor(gltf, bin_data, base_dir, texture, fallback_name):
+    """A texture descriptor for one glTF texture: embedded
+    bufferView bytes, a data URI, or a relative local file beside
+    the .glb. Network and absolute URIs are never fetched; they
+    become a plain problem the report and the materialize step both
+    name. Returns None only when the texture or image reference
+    itself does not exist (the caller warns)."""
+    extensions = texture.get("extensions") or {}
+    source = texture.get("source")
+    if source is None and "KHR_texture_basisu" in extensions:
+        return texture_io.problem_descriptor(
+            "uses Basis Universal compression, which Reblend "
+            "cannot read", fallback_name)
+    if source is None and "MSFT_texture_dds" in extensions:
+        return texture_io.problem_descriptor(
+            "uses DDS compression, which Reblend cannot read",
+            fallback_name)
+    images = gltf.get("images") or []
+    if not isinstance(source, int) or isinstance(source, bool) \
+            or source < 0 or source >= len(images) \
+            or not isinstance(images[source], dict):
+        return None
+    image = images[source]
+    uri = image.get("uri")
+    name = image.get("name") or fallback_name
+    if isinstance(uri, str) and uri and not uri.startswith("data:"):
+        name = image.get("name") or os.path.basename(
+            urllib.parse.unquote(urllib.parse.urlsplit(uri).path)) \
+            or fallback_name
+    ext = _MIME_EXTENSIONS.get(image.get("mimeType"))
+    if ext and not os.path.splitext(str(name))[1]:
+        name = str(name) + ext
+    if image.get("bufferView") is not None:
+        views = gltf.get("bufferViews") or []
+        index = image["bufferView"]
+        if not isinstance(index, int) or isinstance(index, bool) \
+                or index < 0 or index >= len(views) \
+                or not isinstance(views[index], dict):
+            return texture_io.problem_descriptor(
+                f"refers to bufferView {index}, which does not exist",
+                name)
+        view = views[index]
+        start = view.get("byteOffset") or 0
+        length = view.get("byteLength")
+        if view.get("buffer", 0) != 0 or not isinstance(start, int) \
+                or not isinstance(length, int) or start < 0 \
+                or length < 0 or start + length > len(bin_data):
+            return texture_io.problem_descriptor(
+                "runs past the end of the file's data", name)
+        return texture_io.bytes_descriptor(
+            bin_data[start:start + length], name, label=name)
+    if isinstance(uri, str) and uri.startswith("data:"):
+        header, comma, payload = uri.partition(",")
+        if not comma:
+            return texture_io.problem_descriptor(
+                "has a malformed data URI", name)
+        mime = header[5:].split(";")[0]
+        if _MIME_EXTENSIONS.get(mime) \
+                and not os.path.splitext(str(name))[1]:
+            name = str(name) + _MIME_EXTENSIONS[mime]
+        try:
+            if header.lower().endswith(";base64"):
+                data = base64.b64decode("".join(payload.split()),
+                                        validate=True)
+            else:
+                data = urllib.parse.unquote_to_bytes(payload)
+        except Exception:
+            return texture_io.problem_descriptor(
+                "has a malformed data URI", name)
+        return texture_io.bytes_descriptor(data, name, label=name)
+    if isinstance(uri, str) and uri:
+        parts = urllib.parse.urlsplit(uri)
+        decoded = urllib.parse.unquote(parts.path)
+        if parts.scheme or parts.netloc or parts.query \
+                or parts.fragment or decoded.startswith(("/", "\\")) \
+                or "\x00" in decoded:
+            return texture_io.problem_descriptor(
+                f"is not a local relative file ({uri}), so it was "
+                "not fetched", name, label=uri)
+        path = os.path.normpath(os.path.join(
+            base_dir, *decoded.replace("\\", "/").split("/")))
+        return texture_io.path_descriptor(path, name=name, label=uri)
+    return texture_io.problem_descriptor(
+        "names no image data", name)
+
+
+def _texture_slot(gltf, bin_data, base_dir, info, slot, material_name,
+                  warnings):
+    """{"descriptor", "transform", "info"} for one glTF textureInfo,
+    or None when the slot is skipped with a warning (a texture
+    coordinate set past the first, a reference that does not
+    exist). The transform is already converted to Reblend's shared
+    placement; a slot with no KHR_texture_transform is the identity,
+    which matters when the slots are compared."""
+    if not isinstance(info, dict):
+        warnings.append(
+            f"material '{material_name}' has a malformed {slot} "
+            "texture, so it was skipped.")
+        return None
+    extension = (info.get("extensions") or {}).get(
+        "KHR_texture_transform")
+    if not isinstance(extension, dict):
+        extension = {}
+    tex_coord = extension.get("texCoord", info.get("texCoord", 0))
+    if tex_coord != 0:
+        warnings.append(
+            f"material '{material_name}': the {slot} texture uses "
+            f"texture coordinate set {tex_coord}, and Reblend "
+            "carries the first set only, so that texture was "
+            "skipped.")
+        return None
+    textures = gltf.get("textures") or []
+    index = info.get("index")
+    if not isinstance(index, int) or isinstance(index, bool) \
+            or index < 0 or index >= len(textures) \
+            or not isinstance(textures[index], dict):
+        warnings.append(
+            f"material '{material_name}': the {slot} texture "
+            f"refers to texture {index}, which does not exist, so "
+            "it was skipped.")
+        return None
+    texture = textures[index]
+    descriptor = _image_descriptor(
+        gltf, bin_data, base_dir, texture,
+        f"{material_name}-{slot.replace(' ', '-')}")
+    if descriptor is None:
+        warnings.append(
+            f"material '{material_name}': the {slot} texture names "
+            "an image that does not exist, so it was skipped.")
+        return None
+    samplers = gltf.get("samplers") or []
+    sampler_index = texture.get("sampler")
+    if isinstance(sampler_index, int) \
+            and 0 <= sampler_index < len(samplers) \
+            and isinstance(samplers[sampler_index], dict):
+        sampler = samplers[sampler_index]
+        if sampler.get("wrapS", 10497) != 10497 \
+                or sampler.get("wrapT", 10497) != 10497:
+            warnings.append(
+                f"material '{material_name}': the {slot} texture "
+                "clamps or mirrors at its edges, and Reblend "
+                "repeats every map, so the edges may differ.")
+        if sampler.get("magFilter") == 9728 \
+                or sampler.get("minFilter") in (9728, 9984, 9986):
+            warnings.append(
+                f"material '{material_name}': the {slot} texture "
+                "asks for nearest filtering, and Reblend filters "
+                "maps smoothly, so it may look softer.")
+    transform = {"offset": [0.0, 0.0], "scale": [1.0, 1.0],
+                 "rotation": 0.0}
+    if extension:
+        offset = _numbers(extension.get("offset", [0.0, 0.0]), 2,
+                          [0.0, 0.0])
+        scale = _numbers(extension.get("scale", [1.0, 1.0]), 2,
+                         [1.0, 1.0])
+        rotation = _finite(extension.get("rotation", 0.0))
+        if offset is None or scale is None or rotation is None:
+            warnings.append(
+                f"material '{material_name}': the {slot} texture "
+                "has a bad placement, so the placement was ignored.")
+        else:
+            if 0.0 in scale:
+                warnings.append(
+                    f"material '{material_name}': the {slot} texture "
+                    "has a zero placement scale, which Reblend "
+                    "cannot carry, so that axis uses 1.")
+                scale = [v if v != 0.0 else 1.0 for v in scale]
+            transform = _khr_to_reblend_transform(offset, rotation,
+                                                  scale)
+    return {"descriptor": descriptor, "transform": transform,
+            "info": info}
+
+
+def _material_for(gltf, index, warnings, mesh_name, bin_data=b"",
+                  base_dir="", cache=None):
+    """(material, texture_refs) for a glTF material index (or the
+    default gray and no refs when the primitive has no material).
+
+    Every core slot imports: base colour, normal, the packed
+    metallic-roughness image split into its two roles (green is
+    roughness, blue is metalness), occlusion from red, and emissive.
+    Numbers Reblend has no field for are baked into derived images
+    rather than dropped: a non-white base tint (the shader does not
+    tint a map), the normal scale, the occlusion strength, and a
+    coloured emissive factor, whose brightest channel becomes the
+    stored glow strength. MASK transparency becomes the cutout role
+    with the file's cutoff, and the base image is made opaque so
+    the shader's cutout test does not square the same alpha; BLEND
+    warns and draws opaque, because cutout is what Reblend has and
+    a silent fake would be worse than the warning.
+    """
     if index is None:
-        return {"base_color": DEFAULT_COLOR}
+        return {"base_color": DEFAULT_COLOR}, {}
     materials = gltf.get("materials") or []
-    if not isinstance(index, int) or index < 0 or index >= len(materials):
+    if not isinstance(index, int) or isinstance(index, bool) \
+            or index < 0 or index >= len(materials):
         warnings.append(
             f"mesh '{mesh_name}' refers to material {index}, which "
             "does not exist, so the default color is used.")
-        return {"base_color": DEFAULT_COLOR}
+        return {"base_color": DEFAULT_COLOR}, {}
+    if cache is not None and index in cache:
+        material, refs = cache[index]
+        return copy.deepcopy(material), copy.deepcopy(refs)
     material = materials[index]
     if not isinstance(material, dict):
-        return {"base_color": DEFAULT_COLOR}
+        return {"base_color": DEFAULT_COLOR}, {}
     name = material.get("name") or f"material {index}"
     pbr = material.get("pbrMetallicRoughness") or {}
+    if not isinstance(pbr, dict):
+        pbr = {}
     # A material that exists but names no color is white per the glTF
     # spec (baseColorFactor defaults to [1, 1, 1, 1]); the Reblend
     # gray is only for a primitive with no material at all.
-    color = "#ffffff"
-    factor = pbr.get("baseColorFactor")
-    if isinstance(factor, list) and len(factor) >= 3:
-        try:
-            # The factor is linear light per the glTF spec; convert
-            # to sRGB before making the hex, or every imported
-            # color comes out too dark.
-            color = _rgb_to_hex(_linear_to_srgb(factor[0]),
-                                _linear_to_srgb(factor[1]),
-                                _linear_to_srgb(factor[2]))
-        except (TypeError, ValueError):
-            warnings.append(
-                f"material '{name}' has a bad base color, "
-                "so white is used.")
-            color = "#ffffff"
-    texture_slots = ("baseColorTexture", "metallicRoughnessTexture",
-                     "normalTexture", "occlusionTexture",
-                     "emissiveTexture")
-    if any(slot in pbr or slot in material for slot in texture_slots):
+    factor = _numbers(pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0]),
+                      4, [1.0, 1.0, 1.0, 1.0])
+    if factor is None:
         warnings.append(
-            f"material '{name}' uses a texture. Textures are not "
-            "imported, only the base color is used.")
-    out = {"base_color": color}
-    try:
-        out["metalness"] = max(0.0, min(1.0, float(
-            pbr.get("metallicFactor", 1.0))))
-        out["roughness"] = max(0.0, min(1.0, float(
-            pbr.get("roughnessFactor", 1.0))))
-    except (TypeError, ValueError):
+            f"material '{name}' has a bad base color, so white is used.")
+        factor = [1.0, 1.0, 1.0, 1.0]
+    factor = [max(0.0, min(1.0, v)) for v in factor]
+    # The factor is linear light per the glTF spec; convert to sRGB
+    # before making the hex, or every imported color comes out too
+    # dark.
+    out = {"base_color": _rgb_to_hex(*(_linear_to_srgb(v)
+                                       for v in factor[:3]))}
+    metalness = _finite(pbr.get("metallicFactor", 1.0))
+    roughness = _finite(pbr.get("roughnessFactor", 1.0))
+    if metalness is None or roughness is None:
         warnings.append(
             f"material '{name}' has a bad metalness or roughness, "
             "so the defaults are used.")
-        out["metalness"] = 1.0
-        out["roughness"] = 1.0
-    return out
+        metalness = 1.0 if metalness is None else metalness
+        roughness = 1.0 if roughness is None else roughness
+    out["metalness"] = max(0.0, min(1.0, metalness))
+    out["roughness"] = max(0.0, min(1.0, roughness))
+
+    slots = {}
+    for slot, info in (
+            ("base colour", pbr.get("baseColorTexture")),
+            ("metallic-roughness", pbr.get("metallicRoughnessTexture")),
+            ("normal", material.get("normalTexture")),
+            ("occlusion", material.get("occlusionTexture")),
+            ("emissive", material.get("emissiveTexture"))):
+        if info is not None:
+            found = _texture_slot(gltf, bin_data, base_dir, info, slot,
+                                  name, warnings)
+            if found is not None:
+                slots[slot] = found
+
+    alpha_mode = material.get("alphaMode", "OPAQUE")
+    if alpha_mode not in ("OPAQUE", "MASK", "BLEND"):
+        warnings.append(
+            f"material '{name}' has an unknown transparency mode "
+            f"({alpha_mode}), so it draws opaque.")
+        alpha_mode = "OPAQUE"
+    cutoff = _finite(material.get("alphaCutoff", 0.5), 0.5)
+    refs = {}
+    base = slots.get("base colour")
+    if base is not None:
+        descriptor = base["descriptor"]
+        tinted = any(abs(v - 1.0) > 1e-6 for v in factor[:3])
+        if tinted or alpha_mode == "MASK" \
+                or (alpha_mode == "BLEND" and factor[3] != 1.0):
+            operation = {"kind": "tint", "linear": factor[:3]}
+            if alpha_mode == "MASK":
+                # The cutout role carries the alpha from here; an
+                # alpha left on the base would be multiplied in a
+                # second time by the shader's cutout test.
+                operation["opaque"] = True
+            elif alpha_mode == "BLEND":
+                operation["alpha_scale"] = factor[3]
+            descriptor = texture_io.with_operation(
+                descriptor, operation,
+                texture_io.derived_name(descriptor["name"],
+                                        "base-color"))
+        refs["base_color"] = descriptor
+        if alpha_mode == "MASK":
+            refs["alpha"] = texture_io.with_operation(
+                base["descriptor"],
+                {"kind": "channel", "channel": 3, "scale": factor[3]},
+                texture_io.derived_name(base["descriptor"]["name"],
+                                        "alpha"))
+    elif alpha_mode == "MASK":
+        # No picture, but the factor alpha against the cutoff is
+        # still a real answer (all of it shows, or none of it), so
+        # a one-pixel cutout carries it instead of a guess.
+        value = round(factor[3] * 255.0)
+        refs["alpha"] = texture_io.constant_descriptor(
+            [value, value, value, 255], f"{name}-alpha.png")
+    if alpha_mode == "MASK":
+        out["alpha_cutoff"] = max(0.0, min(1.0, cutoff))
+    elif alpha_mode == "BLEND":
+        warnings.append(
+            f"material '{name}' uses blended transparency. Reblend "
+            "has cutout transparency only, so this material will "
+            "draw opaque.")
+
+    packed = slots.get("metallic-roughness")
+    if packed is not None:
+        for role, channel in (("roughness", 1), ("metalness", 2)):
+            refs[role] = texture_io.with_operation(
+                packed["descriptor"],
+                {"kind": "channel", "channel": channel},
+                texture_io.derived_name(packed["descriptor"]["name"],
+                                        role))
+    normal = slots.get("normal")
+    if normal is not None:
+        scale = _finite(normal["info"].get("scale", 1.0), 1.0)
+        descriptor = normal["descriptor"]
+        if scale != 1.0:
+            descriptor = texture_io.with_operation(
+                descriptor, {"kind": "normal_scale", "scale": scale},
+                texture_io.derived_name(descriptor["name"], "normal"))
+        refs["normal"] = descriptor
+    occlusion = slots.get("occlusion")
+    if occlusion is not None:
+        strength = max(0.0, min(1.0, _finite(
+            occlusion["info"].get("strength", 1.0), 1.0)))
+        # At full strength the original bytes already say it: the
+        # shader reads occlusion from red, the same channel glTF
+        # packed it in.
+        refs["ao"] = occlusion["descriptor"] if strength == 1.0 else \
+            texture_io.with_operation(
+                occlusion["descriptor"],
+                {"kind": "channel", "channel": 0,
+                 "ao_strength": strength},
+                texture_io.derived_name(
+                    occlusion["descriptor"]["name"], "ao"))
+
+    emissive_factor = _numbers(material.get("emissiveFactor",
+                                             [0.0, 0.0, 0.0]),
+                               3, [0.0, 0.0, 0.0])
+    if emissive_factor is None:
+        warnings.append(
+            f"material '{name}' has a bad emissive colour, so it "
+            "does not glow.")
+        emissive_factor = [0.0, 0.0, 0.0]
+    strength_ext = ((material.get("extensions") or {}).get(
+        "KHR_materials_emissive_strength") or {})
+    multiplier = max(0.0, _finite(
+        strength_ext.get("emissiveStrength", 1.0), 1.0)) \
+        if isinstance(strength_ext, dict) else 1.0
+    glow = [max(0.0, v) * multiplier for v in emissive_factor]
+    brightest = max(glow)
+    emissive = slots.get("emissive")
+    if emissive is not None:
+        descriptor = emissive["descriptor"]
+        if brightest > 0.0 and len({round(v, 9) for v in glow}) > 1:
+            descriptor = texture_io.with_operation(
+                descriptor,
+                {"kind": "tint",
+                 "linear": [v / brightest for v in glow]},
+                texture_io.derived_name(descriptor["name"],
+                                        "emissive"))
+        refs["emissive"] = descriptor
+        out["emissive_strength"] = brightest
+    elif brightest > 0.0:
+        rgba = [round(_linear_to_srgb(v / brightest) * 255.0)
+                for v in glow] + [255]
+        refs["emissive"] = texture_io.constant_descriptor(
+            rgba, f"{name}-emissive.png")
+        out["emissive_strength"] = brightest
+
+    # One shared placement. Slots that will really materialize are
+    # the ones compared; the base colour wins when it is there, and
+    # a disagreement is said out loud because the other maps may
+    # sit wrong rather than silently pretending they agree.
+    usable = [slot for slot in slots.values()
+              if texture_io.descriptor_problem(slot["descriptor"])
+              is None]
+    compared = usable or list(slots.values())
+    if compared:
+        chosen = next((slots[key] for key in
+                       ("base colour", "metallic-roughness", "normal",
+                        "occlusion", "emissive")
+                       if slots.get(key) in compared), compared[0])
+        if any(not _same_transform(slot["transform"],
+                                   chosen["transform"])
+               for slot in compared):
+            warnings.append(
+                f"material '{name}' places its textures "
+                "differently from each other, and Reblend moves "
+                "every map together, so one placement was kept and "
+                "the other maps may not line up.")
+        if not _is_identity_transform(chosen["transform"]):
+            out["map_transform"] = \
+                image_maps_mod.normalize_map_transform(
+                    chosen["transform"])
+    for role in image_maps_mod.MAP_ROLES:
+        if role in refs:
+            problem = texture_io.descriptor_problem(refs[role])
+            if problem:
+                warnings.append(
+                    f"material '{name}': the "
+                    f"{image_maps_mod.MAP_LABELS[role]} texture "
+                    f"{problem}, so that map will be skipped.")
+    refs = {role: refs[role] for role in image_maps_mod.MAP_ROLES
+            if role in refs}
+    if cache is not None:
+        cache[index] = (copy.deepcopy(out), copy.deepcopy(refs))
+    return out, refs
 
 
 def parse_glb(path):
@@ -492,23 +941,12 @@ def parse_glb(path):
         warnings.append(
             f"{light_count} light{plural} in the file were skipped. "
             "Reblend does not import lights yet.")
-    if isinstance(gltf.get("textures"), list) and gltf["textures"]:
-        count = len(gltf["textures"])
-        plural = "s" if count != 1 else ""
-        warnings.append(
-            f"{count} texture{plural} in the file were skipped. "
-            "Only base colors are imported.")
-    if isinstance(gltf.get("images"), list) and gltf["images"] \
-            and not gltf.get("textures"):
-        count = len(gltf["images"])
-        plural = "s" if count != 1 else ""
-        warnings.append(
-            f"{count} image{plural} in the file were skipped. Only "
-            "base colors are imported.")
     world = _world_matrices(gltf, warnings)
     meshes = gltf.get("meshes") or []
     nodes = gltf.get("nodes") or []
     objects = []
+    material_cache = {}
+    base_dir = os.path.dirname(os.path.abspath(path))
     for node_index, matrix in sorted(world.items()):
         node = nodes[node_index]
         mesh_index = node.get("mesh")
@@ -615,13 +1053,15 @@ def parse_glb(path):
             name = base_name
             if len(primitives) > 1:
                 name = f"{base_name} {prim_index + 1}"
-            material = _material_for(
-                gltf, prim.get("material"), warnings, mesh_name)
+            material, texture_refs = _material_for(
+                gltf, prim.get("material"), warnings, mesh_name,
+                bin_data, base_dir, material_cache)
             triangles = (len(indices) // 3 if indices is not None
                          else len(positions) // 9)
             objects.append({"name": name, "positions": positions,
                             "normals": normals, "uvs": uvs,
                             "indices": indices, "material": material,
+                            "texture_refs": texture_refs,
                             "matrix": matrix, "triangles": triangles})
     if not objects:
         raise GlbError("no meshes found, so there is nothing to import")
@@ -688,7 +1128,15 @@ def build_meshes(parsed, scale=100.0):
         vertex_count = len(raw) // 3
         uvs = record["uvs"]
         if uvs is None:
+            # No texture coordinates at all stays zero; the flip
+            # below is for coordinates the file really carries.
             uvs = [0.0] * (vertex_count * 2)
+        else:
+            # glTF counts v down from the top of the image; Reblend
+            # counts it up from the bottom (and the viewport flips
+            # the picture to match), so v becomes 1 - v.
+            uvs = list(uvs)
+            uvs[1::2] = [1.0 - v for v in uvs[1::2]]
         # Conjugate the world matrix into Reblend space: C * M * C^-1.
         converted = geometry_mod.mat_mul(
             _CONVERT,
@@ -789,7 +1237,9 @@ def build_meshes(parsed, scale=100.0):
             name = f"{name} {n}"
         used_names.add(name)
         item.update({"name": name, "mesh": mesh,
-                     "material": record["material"]})
+                     "material": copy.deepcopy(record["material"])})
+        if record.get("texture_refs"):
+            item["texture_refs"] = copy.deepcopy(record["texture_refs"])
         out.append(item)
     return out
 
@@ -933,12 +1383,116 @@ def _object_mesh(obj, base_path):
             "tri_count": soup["tri_count"]}, None
 
 
+def _glb_payload(payload, role, object_name, warnings):
+    """One map as glTF can carry it: PNG and JPEG bytes exactly as
+    they are, anything else converted to PNG with a warning saying
+    so, or None when the conversion cannot run here."""
+    if payload is None or payload["format"] in ("png", "jpeg"):
+        return payload
+    label = image_maps_mod.MAP_LABELS[role]
+    try:
+        converted = texture_io.as_png(payload)
+    except texture_io.TextureProblem as exc:
+        warnings.append(
+            f"{object_name}: the {label} image {exc}, so it was "
+            "not exported.")
+        return None
+    warnings.append(
+        f"{object_name}: the {label} image was converted from "
+        f"{payload['format'].upper()} to PNG, because .glb files "
+        "carry PNG and JPEG only.")
+    return converted
+
+
+def _prepare_export_textures(material, base_path, object_name):
+    """({"slots": {glTF slot: payload}, "alpha": bool}, warnings)
+    for one material, resolved at plan time so the export dialog
+    shows missing, corrupt, converted, and resized images before
+    anything is written.
+
+    The cutout rides in the base colour's alpha (a flat colour
+    becomes the picture when there is no base image), roughness and
+    metalness pack into one image at the larger of their sizes, and
+    occlusion stays its own image rather than being resized into
+    the packed red channel. Everything else keeps its original
+    bytes.
+    """
+    payloads, warnings = texture_io.collect_scene_maps(
+        material, base_path, object_name)
+    slots = {}
+    alpha = False
+    base = payloads.get("base_color")
+    if payloads.get("alpha") is not None:
+        color = _hex_to_rgb_fractions(
+            str(material.get("base_color", DEFAULT_COLOR)).lower())
+        rgba = tuple(round(v * 255.0) for v in color) + (255,)
+        try:
+            data, resized = texture_io.combine_base_alpha(
+                base, payloads["alpha"], rgba)
+        except texture_io.TextureProblem as exc:
+            warnings.append(
+                f"{object_name}: the alpha cutout image {exc}, so "
+                "the cutout was not exported.")
+            base = _glb_payload(base, "base_color", object_name,
+                                warnings)
+        else:
+            alpha = True
+            if resized:
+                warnings.append(
+                    f"{object_name}: the base colour and alpha "
+                    "cutout images had different sizes, so they "
+                    "were combined at the larger size.")
+            source = base or payloads["alpha"]
+            base = {"data": data, "format": "png",
+                    "name": os.path.splitext(source["name"])[0]
+                    + ".png", "stored": source.get("stored")}
+    else:
+        base = _glb_payload(base, "base_color", object_name, warnings)
+    if base is not None:
+        slots["base_color"] = base
+    if payloads.get("roughness") is not None \
+            or payloads.get("metalness") is not None:
+        try:
+            data, resized = texture_io.pack_metallic_roughness(
+                payloads.get("roughness"), payloads.get("metalness"))
+        except texture_io.TextureProblem as exc:
+            warnings.append(
+                f"{object_name}: the roughness and metalness "
+                f"images could not be packed ({exc}), so they were "
+                "not exported.")
+        else:
+            if resized:
+                warnings.append(
+                    f"{object_name}: the roughness and metalness "
+                    "images had different sizes, so they were "
+                    "packed at the larger size.")
+            source = payloads.get("roughness") \
+                or payloads.get("metalness")
+            slots["metallic_roughness"] = {
+                "data": data, "format": "png",
+                "name": texture_io.derived_name(
+                    source["name"], "metallic-roughness"),
+                "stored": source.get("stored")}
+    for role, slot in (("normal", "normal"), ("ao", "occlusion"),
+                       ("emissive", "emissive")):
+        payload = _glb_payload(payloads.get(role), role, object_name,
+                               warnings)
+        if payload is not None:
+            slots[slot] = payload
+    return {"slots": slots, "alpha": alpha}, warnings
+
+
 def plan_export(objects, base_path=None):
     """([(obj, mesh, material)], report) for an export: resolves each
-    object's local-space mesh, skips non-geometry objects and
-    unloadable meshes with a warning naming them. No files are
-    written — the export dialog shows the report, and export_glb
-    writes from the same plan. Same shape as meshio_obj.plan_export."""
+    object's local-space mesh and its image maps, skips
+    non-geometry objects and unloadable meshes with a warning
+    naming them. No files are written; the export dialog shows the
+    report (missing, corrupt, converted, and resized textures
+    included), and export_glb writes from the same plan. The item
+    stays a 3-tuple: the resolved texture payloads ride on the
+    copied material under the private "_export_textures" key, so
+    the scene's own material is never mutated. Same shape as
+    meshio_obj.plan_export."""
     items = []
     warnings = []
     triangles = 0
@@ -953,7 +1507,13 @@ def plan_export(objects, base_path=None):
             warnings.append(warning)
             continue
         triangles += mesh["tri_count"]
-        items.append((obj, mesh, obj.get("material") or {}))
+        material = copy.deepcopy(obj.get("material") or {})
+        if image_maps_mod.normalize_maps(material.get("maps")):
+            textures, texture_warnings = _prepare_export_textures(
+                material, base_path, name)
+            material["_export_textures"] = textures
+            warnings.extend(texture_warnings)
+        items.append((obj, mesh, material))
     report = {"objects": len(items), "triangles": triangles,
               "warnings": warnings}
     return items, report
@@ -984,13 +1544,17 @@ def _node_trs(obj, scale):
     return node
 
 
-def write_glb(items, path, scale=DEFAULT_EXPORT_SCALE):
+def write_glb(items, path, scale=DEFAULT_EXPORT_SCALE,
+              base_path=None):
     """Write planned export items to path (.glb): one scene, one
     node per object (name + TRS), one mesh per object, one
     primitive per mesh, non-interleaved bufferViews (one per
-    attribute), materials with baseColorFactor + metallicFactor +
-    roughnessFactor. Positions are converted to Y-up and scaled;
-    normals are converted but never scaled, and re-normalized.
+    attribute), materials with their factors and embedded image
+    maps. Positions are converted to Y-up and scaled; normals are
+    converted but never scaled, and re-normalized; v flips to
+    glTF's top-counted rows. Items from plan_export carry their
+    resolved textures; a direct caller without a plan gets them
+    resolved here against base_path, without a report to warn in.
     Raises OSError when the file cannot be written."""
     bin_parts = []
     buffer_views = []
@@ -1021,7 +1585,35 @@ def write_glb(items, path, scale=DEFAULT_EXPORT_SCALE):
         accessors.append(accessor)
         return len(accessors) - 1
 
-    materials = {}  # (color, metalness, roughness) -> material index
+    images = []
+    textures = []
+    texture_by_bytes = {}
+    extensions_used = set()
+
+    def add_texture(payload):
+        # Identical bytes are one image and one texture, however
+        # many objects, roles, or copied files they came from.
+        key = texture_io.payload_key(payload)
+        if key not in texture_by_bytes:
+            view = add_view(payload["data"], None)
+            images.append({
+                "bufferView": view,
+                "mimeType": "image/png" if payload["format"] == "png"
+                else "image/jpeg",
+                "name": os.path.splitext(payload["name"])[0]})
+            textures.append({"source": len(images) - 1, "sampler": 0})
+            texture_by_bytes[key] = len(textures) - 1
+        return texture_by_bytes[key]
+
+    def texture_info(payload, transform):
+        info = {"index": add_texture(payload), "texCoord": 0}
+        if not _is_identity_transform(transform):
+            extensions_used.add("KHR_texture_transform")
+            info["extensions"] = {"KHR_texture_transform":
+                                  _reblend_to_khr_transform(transform)}
+        return info
+
+    materials = {}  # exported material key -> material index
     material_defs = []
     taken_names = set()
     nodes = []
@@ -1066,8 +1658,13 @@ def write_glb(items, path, scale=DEFAULT_EXPORT_SCALE):
             _TARGET_ARRAY)
         nor_acc = add_accessor(nor_view, _COMP_FLOAT, vertex_count,
                                "VEC3")
-        uv_view = add_view(struct.pack(f"<{len(uvs)}f", *uvs),
-                           _TARGET_ARRAY)
+        # Reblend counts v up from the bottom of the image, glTF
+        # down from the top: the mirror of the import flip.
+        converted_uvs = list(uvs)
+        converted_uvs[1::2] = [1.0 - v for v in converted_uvs[1::2]]
+        uv_view = add_view(
+            struct.pack(f"<{len(converted_uvs)}f", *converted_uvs),
+            _TARGET_ARRAY)
         uv_acc = add_accessor(uv_view, _COMP_FLOAT, vertex_count, "VEC2")
         index_type = _COMP_USHORT if vertex_count <= 65535 \
             else _COMP_UINT
@@ -1088,9 +1685,42 @@ def write_glb(items, path, scale=DEFAULT_EXPORT_SCALE):
                 material.get("roughness", 0.9))))
         except (TypeError, ValueError):
             roughness = 0.9
-        key = (color, metalness, roughness)
+        export_textures = material.get("_export_textures")
+        if export_textures is None and image_maps_mod.normalize_maps(
+                material.get("maps")):
+            export_textures, _warnings = _prepare_export_textures(
+                material, base_path, name)
+        export_textures = export_textures or {"slots": {}, "alpha": False}
+        slots = export_textures.get("slots") or {}
+        has_alpha = bool(export_textures.get("alpha")) \
+            and "base_color" in slots
+        transform = image_maps_mod.normalize_map_transform(
+            material.get("map_transform")) if slots else \
+            image_maps_mod.normalize_map_transform(None)
+        cutoff = image_maps_mod.map_number(
+            material.get("alpha_cutoff"),
+            image_maps_mod.DEFAULT_ALPHA_CUTOFF, 0.0, 1.0) \
+            if has_alpha else None
+        strength = image_maps_mod.map_number(
+            material.get("emissive_strength"),
+            image_maps_mod.DEFAULT_EMISSIVE_STRENGTH, 0.0) \
+            if "emissive" in slots else None
+        # The shader does not tint a base colour map, so the factor
+        # is white when one rides along and the stored hex is not
+        # part of what this file says. Everything the file does say
+        # is in the key: factors, image bytes, placement, cutoff,
+        # and glow, so dedupe never merges two different looks.
+        effective_color = "#ffffff" if "base_color" in slots else color
+        key = (effective_color, metalness, roughness,
+               tuple((slot, texture_io.payload_key(slots[slot]))
+                     for slot in ("base_color", "metallic_roughness",
+                                  "normal", "occlusion", "emissive")
+                     if slot in slots),
+               has_alpha, cutoff, strength,
+               (tuple(transform["offset"]), tuple(transform["scale"]),
+                transform["rotation"]) if slots else None)
         if key not in materials:
-            base = "mat_" + color.lstrip("#")
+            base = "mat_" + effective_color.lstrip("#")
             mat_name = base
             n = 2
             while mat_name in taken_names:
@@ -1098,17 +1728,46 @@ def write_glb(items, path, scale=DEFAULT_EXPORT_SCALE):
                 n += 1
             taken_names.add(mat_name)
             # The hex is sRGB; the factor must be linear light per
-            # the glTF spec — writing the sRGB numbers straight
+            # the glTF spec, since writing the sRGB numbers straight
             # across makes the material render ~2x too bright in a
             # spec-correct renderer (the Yahtzee v2 wash-out).
             r, g, b = (_srgb_to_linear(v)
-                       for v in _hex_to_rgb_fractions(color))
-            material_defs.append({
-                "name": mat_name,
-                "pbrMetallicRoughness": {
-                    "baseColorFactor": [r, g, b, 1.0],
-                    "metallicFactor": metalness,
-                    "roughnessFactor": roughness}})
+                       for v in _hex_to_rgb_fractions(effective_color))
+            pbr = {"baseColorFactor": [r, g, b, 1.0],
+                   "metallicFactor": metalness,
+                   "roughnessFactor": roughness}
+            definition = {"name": mat_name, "pbrMetallicRoughness": pbr}
+            if "base_color" in slots:
+                pbr["baseColorTexture"] = texture_info(
+                    slots["base_color"], transform)
+            if "metallic_roughness" in slots:
+                pbr["metallicRoughnessTexture"] = texture_info(
+                    slots["metallic_roughness"], transform)
+            if "normal" in slots:
+                definition["normalTexture"] = texture_info(
+                    slots["normal"], transform)
+            if "occlusion" in slots:
+                definition["occlusionTexture"] = texture_info(
+                    slots["occlusion"], transform)
+            if "emissive" in slots:
+                definition["emissiveTexture"] = texture_info(
+                    slots["emissive"], transform)
+                if strength <= 1.0:
+                    definition["emissiveFactor"] = [strength] * 3
+                else:
+                    # The core factor is clamped to [0, 1] by the
+                    # schema; a brighter glow is exactly what
+                    # KHR_materials_emissive_strength exists for.
+                    definition["emissiveFactor"] = [1.0, 1.0, 1.0]
+                    definition["extensions"] = {
+                        "KHR_materials_emissive_strength":
+                        {"emissiveStrength": strength}}
+                    extensions_used.add(
+                        "KHR_materials_emissive_strength")
+            if has_alpha:
+                definition["alphaMode"] = "MASK"
+                definition["alphaCutoff"] = cutoff
+            material_defs.append(definition)
             materials[key] = len(material_defs) - 1
         meshes.append({
             "name": name,
@@ -1131,6 +1790,15 @@ def write_glb(items, path, scale=DEFAULT_EXPORT_SCALE):
         "bufferViews": buffer_views,
         "buffers": [{"byteLength": offset}],
     }
+    if textures:
+        gltf["images"] = images
+        gltf["textures"] = textures
+        # Repeat wrapping, linear magnification, mipmapped linear
+        # minification: the placement the viewport samples with.
+        gltf["samplers"] = [{"magFilter": 9729, "minFilter": 9987,
+                             "wrapS": 10497, "wrapT": 10497}]
+    if extensions_used:
+        gltf["extensionsUsed"] = sorted(extensions_used)
     json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
     json_bytes += b" " * ((-len(json_bytes)) % 4)
     bin_bytes = b"".join(bin_parts)
@@ -1149,5 +1817,5 @@ def export_glb(objects, path, scale=DEFAULT_EXPORT_SCALE, base_path=None):
     the .glb file, and return the report {objects, triangles,
     warnings}. Raises OSError when the file cannot be written."""
     items, report = plan_export(objects, base_path)
-    write_glb(items, path, scale)
+    write_glb(items, path, scale, base_path=base_path)
     return report

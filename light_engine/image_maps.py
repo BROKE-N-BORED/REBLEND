@@ -156,7 +156,7 @@ def resolve_map_path(path, base_path=None):
 
 def map_memory_bytes(width, height):
     """Graphics memory for one uploaded map: RGBA, one byte a channel,
-    no mipmaps (TX uploads the base level only). The measured number
+    base level only; texture_cache adds the mipmap chain. The measured number
     the viewport tracks and warns from — not an estimate of the file
     size, which says nothing about the decoded image."""
     return max(0, int(width)) * max(0, int(height)) * 4

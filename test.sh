@@ -52,7 +52,8 @@ run "A2 headless" \
 run "B2 headless" \
   test_light_engine.ObjImportTests test_light_engine.GlbImportTests \
   test_light_engine.ObjExportTests test_light_engine.GlbExportTests \
-  test_light_engine.GizmoGeometryTests test_light_engine.GizmoPickTests
+  test_light_engine.GizmoGeometryTests test_light_engine.GizmoPickTests \
+  test_light_engine.TextureIO2Tests
 if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
   # A1 runs one class per process: together its 52 Qt tests OOM-kill
   # under load (proven 2026-12-14, killed on the last test).
@@ -171,6 +172,14 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
     test_light_engine.QtImageMapTests.test_pick_factor_fix_clear_and_one_undo_each \
     test_light_engine.QtImageMapTests.test_dialog_spins_live_one_undo_and_zero_scale_refused \
     test_light_engine.QtImageMapTests.test_unsaved_pick_saves_portable_and_reloads_mapped
+  run "C37a QtTextureCache first 3" \
+    test_light_engine.QtTextureCacheTests.test_mipmaps_anisotropy_memory_disk_hit_and_dedupe \
+    test_light_engine.QtTextureCacheTests.test_cache_invalidation_corrupt_rebuild_and_clear \
+    test_light_engine.QtTextureCacheTests.test_procedural_wood_brick_relief_moves_with_light
+  run "C37b QtTextureCache remaining 3" \
+    test_light_engine.QtTextureCacheTests.test_procedural_cache_sizes_overrides_and_identity \
+    test_light_engine.QtTextureCacheTests.test_textured_glb_window_import_save_and_reload \
+    test_light_engine.QtTextureCacheTests.test_dialog_cache_stats_and_clear_button
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

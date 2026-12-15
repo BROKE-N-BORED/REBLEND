@@ -206,13 +206,28 @@ given, the example tabletop scene opens.
   use the full pictures. A picture past the graphics card's own
   largest texture is uploaded smaller, with a warning, and a very
   large map warns about its memory without being refused. Honest
-  limits: a cutout still casts its full silhouette as a shadow,
-  because the shadow pass carries no maps; mesh exports still carry
-  the geometry, texture coordinates, flat colour, and roughness
-  and metalness numbers, but no image rides in an .obj or .glb file
-  yet; and maps load at one level, with no mipmaps, anisotropic
-  filtering, or disk cache. Export texture preservation and those
-  loading improvements are TX2, not done here.
+  Textured .glb and .obj files now arrive textured: embedded,
+  data-URI, and nearby .glb images, packed roughness/metalness and
+  occlusion channels, and .mtl colour, normal, roughness,
+  metalness, occlusion, alpha, and glow maps become portable scene
+  copies, with identical pictures shared instead of duplicated.
+  Exports write them back — embedded in .glb, or in a textures
+  folder beside the .obj — with factors and shared placement where
+  the format can carry them. Missing or damaged pictures are named
+  in plain warnings and never stop the geometry. Maps and built-in
+  styles use mipmaps and anisotropic filtering when the graphics
+  card offers it, plus a measured disk cache shown in the Image
+  maps dialog, where it can also be cleared; originals are never
+  changed, and a changed picture reloads instead of showing stale
+  pixels. Built-in styles bake larger at full quality and gain
+  generated surface relief and roughness variation; a picture map
+  you pick overrides that generated detail. Honest limits: a cutout
+  still casts its full silhouette; see-through blending, separate
+  placement per map, clamp or mirror wrapping, and some older .mtl
+  shininess or reflection maps cannot be represented exactly and
+  are warned about; .obj rotation, alpha cutoff, and glow strength
+  above 1 ride in comments Reblend reads back but other tools may
+  ignore; procedural styles themselves do not export as pictures.
 - Timeline: Play / Pause, scrub the slider, Add key / Delete key store
   the selected object's transform at the current frame.
 - File menu: New, Open, Save, Import mesh (.obj / .glb), Export mesh,
