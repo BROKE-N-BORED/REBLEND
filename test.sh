@@ -46,7 +46,8 @@ run "A2 headless" \
   test_light_engine.MaterialWearTests \
   test_light_engine.UpdaterTests test_light_engine.PackTests \
   test_light_engine.MeshEditTests test_light_engine.ShadingModeTests \
-  test_light_engine.MeshConstructionTests
+  test_light_engine.MeshConstructionTests \
+  test_light_engine.MeshPrecisionTests
 run "B2 headless" \
   test_light_engine.ObjImportTests test_light_engine.GlbImportTests \
   test_light_engine.ObjExportTests test_light_engine.GlbExportTests \
@@ -149,6 +150,16 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
     test_light_engine.QtMeshConstructionTests.test_separate_identity_material_transform_undo_redo \
     test_light_engine.QtMeshConstructionTests.test_join_transformed_object_where_it_stands \
     test_light_engine.QtMeshConstructionTests.test_join_refusals_material_emitter_animation
+  run "C35a QtMeshPrecision first 4" \
+    test_light_engine.QtMeshPrecisionTests.test_precision_menu_fit_defaults_session_choices \
+    test_light_engine.QtMeshPrecisionTests.test_loop_cut_and_bevel_actions_undo_redo \
+    test_light_engine.QtMeshPrecisionTests.test_knife_two_real_clicks_escape_and_undo \
+    test_light_engine.QtMeshPrecisionTests.test_precision_refusals_no_undo_or_modified
+  run "C35b QtMeshPrecision remaining 4" \
+    test_light_engine.QtMeshPrecisionTests.test_proportional_drag_falloff_one_undo \
+    test_light_engine.QtMeshPrecisionTests.test_local_axes_and_pivots_under_rotation \
+    test_light_engine.QtMeshPrecisionTests.test_snap_normals_and_shading_actions \
+    test_light_engine.QtMeshPrecisionTests.test_prop_workflow_save_reload_export
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

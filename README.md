@@ -83,6 +83,46 @@ given, the example tabletop scene opens.
   finished tool is one undo step, and an invalid selection or amount
   says why in plain words and changes no scene data, undo step, or
   unsaved mark.
+- Mesh precision (M4), in the Precision menu in the same Build
+  row. Geometry is still honest triangles, and the tools say so:
+  there is no hidden quad ring for a loop to follow. Loop cut is a
+  plane square to the one selected edge, cut through that edge's
+  connected shape; the Amount is centimetres from the edge's
+  middle, zero cuts the middle, and a box or cylinder gains a loop
+  all the way around, with a vertex where the plane crosses a
+  diagonal as well as a border. A shape the plane crosses twice is
+  cut in both places, and a separate shape is not touched. Knife
+  waits for two clicks on the selected faces and cuts them along
+  the straight line between the clicks, edge to edge, and nothing
+  behind them; neighbours sharing a cut edge are retriangulated
+  around the same point, and Escape stops it. Bevel chamfers the
+  selected edges by the Amount, measured square to the edge into
+  each face beside it, with a flat strip and capped corners; a
+  diagonal beside the edge is a real edge, so a chamfer end can
+  kink along one instead of running as it would on a quad, and
+  bevelling the border around a corner together caps it cleanly.
+  An edge on an opening, faces facing opposite ways, and a width
+  the faces cannot take are refused in plain words. Proportional
+  editing makes a gizmo drag carry vertices within the Amount, in
+  centimetres straight through space, less the farther away they
+  are, with no crease at the selection or the rim. Pivot picks the
+  selection centre, the bounds centre, or the object origin, and
+  Axes picks the scene axes or the object's own, turned with it;
+  Object mode is unchanged. Snap selection moves the whole
+  selection so its centre lands on the nearest vertex, edge, or
+  face it does not touch, keeping its shape. Recalculate normals
+  makes each connected surface face one way, outward when closed;
+  an open surface keeps its first face. Flip faces turns the
+  selected faces round. Shade smooth gives the selected faces one
+  shared normal per vertex while keeping texture seams, and Shade
+  flat splits them so each face carries its own. A smooth normal
+  across a seam is a stored value: saving, reloading, and
+  exporting keep it exactly, and a later geometry tool rebuilds
+  normals from the render vertices, so the seam goes crisp again
+  and Shade smooth is worth pressing again at the end. Cut UVs are
+  interpolated from the face being cut, trimmed faces keep their
+  own UVs, and bevel strips and caps get deliberate 0..1 UVs.
+  Every finished tool and drag is one undo step.
 - Shading picker under the viewport, next to Frame: Wireframe,
   Solid, Shaded, and Matcap. Shaded is the full materials and the
   view every launch opens in. Wireframe shows each mesh's real
@@ -244,7 +284,7 @@ and the rest run.
 too big under load (a Qt test process grows about 50 MB per test and
 gets killed), so each group runs in its own process and the script
 fails if any group fails. The groups are A2/B2 (headless) and A1/C1/C2/
-C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b/C33a/C33b/C34a/C34b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests, MeshEditTests, ShadingModeTests, and MeshConstructionTests ride in A2. The suite holds 762 tests. The drag
+C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b/C33a/C33b/C34a/C34b/C35a/C35b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests, MeshEditTests, ShadingModeTests, MeshConstructionTests, and MeshPrecisionTests ride in A2. The suite holds 781 tests. The drag
 tests run as two method lists (D1/D2) for the same reason. C25
 (QtPieMenu) was retired in R2 — the wheel replaces the pie menu.
 CI runs the

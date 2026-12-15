@@ -361,6 +361,11 @@ class Viewport(QOpenGLWidget):
     # M1: element selection or edit controls changed; the window
     # refreshes its plain-words selection label and buttons.
     edit_selection_changed = QtCore.Signal()
+    # M4 knife: a plain-words line for the status bar while two
+    # points are being clicked, then the two local points and the
+    # local viewing direction, for the window to cut with.
+    knife_status = QtCore.Signal(str)
+    knife_finished = QtCore.Signal(object, object, object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -533,6 +538,16 @@ class Viewport(QOpenGLWidget):
         self._box_drag_current = None
         self._box_drag_add = False
         self._edit_overlay_cache = None
+        # M4 precision session state, never scene data: the pivot
+        # and axes an edit gizmo works with, proportional editing
+        # and its radius in local centimetres, and a knife waiting
+        # for its clicks. The defaults are M1 exactly.
+        self._edit_pivot = "selection"
+        self._edit_orientation = "world"
+        self._proportional = False
+        self._proportional_radius = 50.0
+        self._knife_active = False
+        self._knife_start = None
 
     # -- scene ----------------------------------------------------------
     def set_scene(self, scene, base_path=None):
@@ -552,6 +567,11 @@ class Viewport(QOpenGLWidget):
         self._box_drag_start = None
         self._box_drag_current = None
         self._edit_overlay_cache = None
+        self._edit_pivot = "selection"
+        self._edit_orientation = "world"
+        self._proportional = False
+        self._knife_active = False
+        self._knife_start = None
         # A new scene invalidates a preview (UI12): the previewed
         # object belongs to the old scene.
         self._material_preview = None
@@ -700,8 +720,9 @@ class Viewport(QOpenGLWidget):
         model = self._model_matrix(obj)
         if self._edit_object_id == obj["id"] \
                 and self._edit_topology is not None:
-            center = self._edit_topology.selection_center(
-                self._edit_element_mode, self._edit_selection)
+            center = meshedit_mod.pivot_point(
+                self._edit_topology, self._edit_element_mode,
+                self._edit_selection, self._edit_pivot)
             return None if center is None else apply_matrix(model, center)
         return (model[0][3], model[1][3], model[2][3])
 
@@ -855,6 +876,8 @@ class Viewport(QOpenGLWidget):
         self._box_drag_current = None
         self._edit_overlay_cache = None
         self._gizmo_hover = None
+        self._knife_active = False
+        self._knife_start = None
         self.edit_selection_changed.emit()
         self.update()
         return True
@@ -870,6 +893,8 @@ class Viewport(QOpenGLWidget):
         self._box_drag_current = None
         self._edit_overlay_cache = None
         self._gizmo_hover = None
+        self._knife_active = False
+        self._knife_start = None
         self.edit_selection_changed.emit()
         self.update()
 
@@ -1026,6 +1051,170 @@ class Viewport(QOpenGLWidget):
         self.edit_selection_changed.emit()
         self.update()
         return True
+
+    # -- mesh precision session (M4) ---------------------------------
+    @property
+    def edit_pivot(self):
+        return self._edit_pivot
+
+    @property
+    def edit_orientation(self):
+        return self._edit_orientation
+
+    @property
+    def proportional_enabled(self):
+        return self._proportional
+
+    @property
+    def proportional_radius(self):
+        return self._proportional_radius
+
+    @property
+    def knife_active(self):
+        return self._knife_active
+
+    def set_edit_pivot(self, pivot):
+        if pivot not in meshedit_mod.PIVOT_MODES:
+            raise ValueError(f"unknown pivot: {pivot!r}")
+        self._edit_pivot = pivot
+        self.update()
+
+    def set_edit_orientation(self, orientation):
+        if orientation not in meshedit_mod.ORIENTATION_MODES:
+            raise ValueError(f"unknown orientation: {orientation!r}")
+        self._edit_orientation = orientation
+        self._gizmo_hover = None
+        self.update()
+
+    def set_proportional(self, enabled, radius=None):
+        self._proportional = bool(enabled)
+        if radius is not None:
+            self._proportional_radius = float(radius)
+        self.update()
+
+    def _gizmo_axes(self):
+        """The gizmo's three unit axes in world space.
+
+        World axes everywhere except an edit session set to Local,
+        where the axes are the object's own, read from its sampled
+        model matrix so rotation and animation carry them. Scale
+        only stretches a column of that matrix, never turns it, so
+        normalising each column gives the true local directions.
+        Object mode is untouched: its drag writes position,
+        rotation, and scale fields, which are world fields.
+        """
+        axes = {axis: _gizmo_axis_frame(axis)[0]
+                for axis in ("x", "y", "z")}
+        obj = self._object_by_id(self._edit_object_id)
+        if obj is None or self._edit_orientation != "local":
+            return axes
+        model = self._model_matrix(obj)
+        for i, axis in enumerate(("x", "y", "z")):
+            column = tuple(model[row][i] for row in range(3))
+            length = math.sqrt(sum(v * v for v in column))
+            if length > 1e-12:
+                axes[axis] = tuple(v / length for v in column)
+        return axes
+
+    @staticmethod
+    def _axis_frame(axes, axis):
+        order = ("x", "y", "z")
+        i = order.index(axis)
+        return (axes[axis], axes[order[(i + 1) % 3]],
+                axes[order[(i + 2) % 3]])
+
+    def start_knife(self):
+        """Wait for two clicks on the edited mesh. False off Edit."""
+        if self._edit_object_id is None:
+            return False
+        self._knife_active = True
+        self._knife_start = None
+        self._gizmo_hover = None
+        self.update()
+        return True
+
+    def cancel_knife(self):
+        self._knife_active = False
+        self._knife_start = None
+        self.update()
+
+    def knife_point_at(self, x, y):
+        """The edited mesh's surface under a pixel, in local cm.
+
+        A real ray against the real triangles, nearest first, so a
+        knife click lands where it looks like it lands. None when
+        the pixel is not on the shape.
+        """
+        obj = self._object_by_id(self._edit_object_id)
+        ray = self._pick_ray(x, y)
+        if obj is None or self._edit_topology is None or ray is None:
+            return None
+        inverse = mat_inverse(self._model_matrix(obj))
+        origin = apply_matrix(inverse, ray[0])
+        direction = tuple(
+            sum(inverse[i][j] * ray[1][j] for j in range(3))
+            for i in range(3))
+        best = None
+        for face in self._edit_topology.faces:
+            if len(set(face)) < 3:
+                continue
+            a, b, c = (self._edit_topology.vertex_positions[v]
+                       for v in face)
+            u = tuple(b[i] - a[i] for i in range(3))
+            v = tuple(c[i] - a[i] for i in range(3))
+            p = (direction[1] * v[2] - direction[2] * v[1],
+                 direction[2] * v[0] - direction[0] * v[2],
+                 direction[0] * v[1] - direction[1] * v[0])
+            bottom = sum(u[i] * p[i] for i in range(3))
+            if abs(bottom) < 1e-12:
+                continue
+            delta = tuple(origin[i] - a[i] for i in range(3))
+            first = sum(delta[i] * p[i] for i in range(3)) / bottom
+            q = (delta[1] * u[2] - delta[2] * u[1],
+                 delta[2] * u[0] - delta[0] * u[2],
+                 delta[0] * u[1] - delta[1] * u[0])
+            second = sum(direction[i] * q[i]
+                         for i in range(3)) / bottom
+            t = sum(v[i] * q[i] for i in range(3)) / bottom
+            if first < -1e-9 or second < -1e-9 \
+                    or first + second > 1.0 + 1e-9 or t < 0.0:
+                continue
+            if best is None or t < best[0]:
+                best = (t, tuple(origin[i] + direction[i] * t
+                                 for i in range(3)))
+        return None if best is None else best[1]
+
+    def _knife_click(self, x, y):
+        point = self.knife_point_at(x, y)
+        if point is None:
+            self.knife_status.emit(
+                "That click missed the shape. Click a point on "
+                "the selected faces, or press Escape to stop.")
+            return
+        if self._knife_start is None:
+            self._knife_start = point
+            self.knife_status.emit(
+                "Knife: first point set. Click the second point "
+                "on the selected faces, or press Escape to stop.")
+            self.update()
+            return
+        start, self._knife_start = self._knife_start, None
+        self._knife_active = False
+        obj = self._object_by_id(self._edit_object_id)
+        inverse = mat_inverse(self._model_matrix(obj))
+        view = self._view_dir()
+        local_view = tuple(
+            sum(inverse[i][j] * view[j] for j in range(3))
+            for i in range(3))
+        self.knife_finished.emit(start, point, local_view)
+        self.update()
+
+    def keyPressEvent(self, event):
+        if self._knife_active and event.key() == QtCore.Qt.Key_Escape:
+            self.cancel_knife()
+            self.knife_status.emit("Knife stopped. Nothing was cut.")
+            return
+        super().keyPressEvent(event)
 
     def cleanup_gl(self):
         """Destroy all GL objects with the context current. Called on
@@ -2440,6 +2629,16 @@ class Viewport(QOpenGLWidget):
             vao.bind()
             gl.glDrawArrays(GL_POINTS, 0, count)
             vao.release()
+        if self._knife_start is not None:
+            _set_scalar(gl, prog, "uPointSize", 13.0)
+            vao, buf, count = _line_vao(
+                gl, [*self._knife_start, 1.0, 0.55, 0.08])
+            vao.bind()
+            gl.glDrawArrays(GL_POINTS, 0, count)
+            vao.release()
+            vao.destroy()
+            buf.destroy()
+            _set_scalar(gl, prog, "uPointSize", 7.0)
         if self._box_drag_start is not None \
                 and self._box_drag_current is not None:
             width, height = max(1, self.width()), max(1, self.height())
@@ -2484,9 +2683,9 @@ class Viewport(QOpenGLWidget):
         geometry scaled by gizmo_size(distance) — constant screen
         size — translated to the object's sampled world position
         (the translation column of its model matrix, so the gizmo
-        follows the animation). Axes are world-aligned in T12; a
-        local-orientation gizmo is a later item, not in the T12
-        spec. Depth test off for the gizmo only, so it is never
+        follows the animation). Axes are world-aligned, except
+        an edit session set to Local (M4), whose axes turn with
+        the object. Depth test off for the gizmo only, so it is never
         hidden inside the object; the test is back on before this
         returns. The hovered handle (T13) draws from the brightened
         VAO; with no hover the draw is exactly T12's."""
@@ -2495,9 +2694,18 @@ class Viewport(QOpenGLWidget):
             return
         cx, cy, cz = center
         size = gizmo_size(self.distance)
-        qm = QtGui.QMatrix4x4()
-        qm.translate(cx, cy, cz)
-        qm.scale(size, size, size)
+        # M4: the unit geometry is laid on the gizmo's own axes,
+        # so a Local edit gizmo is drawn turned with the object.
+        # World axes make this the old translate-and-scale exactly.
+        axes = self._gizmo_axes()
+        qm = QtGui.QMatrix4x4(
+            axes["x"][0] * size, axes["y"][0] * size,
+            axes["z"][0] * size, cx,
+            axes["x"][1] * size, axes["y"][1] * size,
+            axes["z"][1] * size, cy,
+            axes["x"][2] * size, axes["y"][2] * size,
+            axes["z"][2] * size, cz,
+            0.0, 0.0, 0.0, 1.0)
         vao, _buf, count = self._ensure_gizmo_vao(self.gizmo_mode,
                                                   self._gizmo_hover)
         prog = self._programs["lines"]
@@ -2589,8 +2797,9 @@ class Viewport(QOpenGLWidget):
         size = gizmo_size(self.distance)
         tol = GIZMO_PICK_TOLERANCE * size
         best, best_t = None, float("inf")
+        axes = self._gizmo_axes()
         for axis in ("x", "y", "z"):
-            u = _gizmo_axis_frame(axis)[0]
+            u = axes[axis]
             if self.gizmo_mode == "move":
                 # One cylinder per arrow, centre to tip: it covers
                 # the shaft and the cone (base radius 0.09 < 0.12).
@@ -2602,13 +2811,23 @@ class Viewport(QOpenGLWidget):
                 t = ray_vs_ring(origin, direction, center, u,
                                 GIZMO_RING_RADIUS * size, tol)
             else:  # scale: the cube only, fattened by the tolerance.
-                c = tuple(center[i]
-                          + u[i] * GIZMO_SCALE_CUBE_CENTER * size
-                          for i in range(3))
+                # Read in the gizmo's own axes, so a turned Local
+                # cube is picked where it is drawn; world axes make
+                # this the old world box.
                 half = (GIZMO_SCALE_CUBE_HALF
                         + GIZMO_PICK_TOLERANCE) * size
+                rel = tuple(origin[i] - center[i] for i in range(3))
+                own_origin = tuple(
+                    sum(rel[i] * axes[name][i] for i in range(3))
+                    for name in ("x", "y", "z"))
+                own_direction = tuple(
+                    sum(direction[i] * axes[name][i] for i in range(3))
+                    for name in ("x", "y", "z"))
+                c = tuple(GIZMO_SCALE_CUBE_CENTER * size
+                          if name == axis else 0.0
+                          for name in ("x", "y", "z"))
                 t = ray_hits_aabb(
-                    origin, direction,
+                    own_origin, own_direction,
                     tuple(c[i] - half for i in range(3)),
                     tuple(c[i] + half for i in range(3)))
             if t is not None and t < best_t:
@@ -2636,7 +2855,8 @@ class Viewport(QOpenGLWidget):
         if obj is None:
             return False
         origin, direction = ray
-        u = _gizmo_axis_frame(axis)[0]
+        axes = self._gizmo_axes()
+        u = axes[axis]
         if self.gizmo_mode == "rotate":
             plane_point, plane_normal = center, u
         else:
@@ -2652,9 +2872,10 @@ class Viewport(QOpenGLWidget):
                  "center": center,
                  "plane_point": plane_point,
                  "plane_normal": plane_normal,
+                 "axes": axes,
                  "grab_point": grab}
         if self.gizmo_mode == "rotate":
-            _u, p, q = _gizmo_axis_frame(axis)
+            _u, p, q = self._axis_frame(axes, axis)
             rel = tuple(grab[i] - center[i] for i in range(3))
             # Rotation accumulates wrapped per-step increments (not a
             # single wrapped total), so a drag past 180 degrees keeps
@@ -2673,15 +2894,25 @@ class Viewport(QOpenGLWidget):
             if not vertices:
                 return False
             model = self._model_matrix(obj)
+            # M4 proportional: the shares are worked out once, from
+            # the geometry as the drag found it, so a vertex never
+            # changes its share by moving. Off, or a radius with
+            # nothing in it, is the M1 selection alone.
+            weights = {v: 1.0 for v in vertices}
+            if self._proportional and self._proportional_radius > 0.0:
+                weights = meshedit_mod.proportional_weights(
+                    self._edit_topology, vertices,
+                    self._proportional_radius)
             state.update({
                 "edit": True,
                 "edit_model": model,
                 "edit_inverse": mat_inverse(model),
                 "edit_start_mesh": copy.deepcopy(obj["mesh_data"]),
                 "edit_start_revision": int(obj.get("mesh_revision", 0)),
+                "edit_weights": weights,
                 "edit_start_positions": {
                     v: self._edit_topology.vertex_positions[v]
-                    for v in vertices},
+                    for v in weights},
             })
         self._gizmo_drag = state
         # The dragged handle stays bright for the whole drag.
@@ -2714,19 +2945,21 @@ class Viewport(QOpenGLWidget):
     def _apply_edit_drag(self, mode, axis, amount):
         """Apply one edit gizmo step from the drag's start geometry.
 
-        The gizmo axes are world axes, as in Object mode. Selected
-        local vertices go through the sampled model matrix, move,
-        rotate, or scale around the world selection centre, then go
-        back through the inverse model matrix. That keeps the result
-        correct under object position, rotation, and non-uniform
-        scale instead of pretending local and world axes are one.
+        The axes are the ones the drag started with, world or the
+        object's own (M4), and the centre is the session pivot.
+        Vertices go through the sampled model matrix, move, rotate,
+        or scale around that world centre, then go back through the
+        inverse model matrix. That keeps the result correct under
+        object position, rotation, and non-uniform scale instead of
+        pretending local and world axes are one. A proportional
+        vertex takes its share of the whole movement, read from the
+        start geometry, so the falloff is the same at every step.
         """
         state = self._gizmo_drag
         obj = self._object_by_id(state["object_id"])
         if obj is None or self._edit_topology is None:
             return
-        idx = ("x", "y", "z").index(axis)
-        u = _gizmo_axis_frame(axis)[0]
+        u = state["axes"][axis]
         center = state["center"]
         identity = ((mode in ("move", "rotate") and abs(amount) < 1e-12)
                     or (mode == "scale" and abs(amount - 1.0) < 1e-12))
@@ -2735,7 +2968,8 @@ class Viewport(QOpenGLWidget):
             if identity:
                 changed[vertex] = local
                 continue
-            world = apply_matrix(state["edit_model"], local)
+            start = apply_matrix(state["edit_model"], local)
+            world = start
             if mode == "move":
                 world = tuple(world[i] + u[i] * amount for i in range(3))
             elif mode == "rotate":
@@ -2750,9 +2984,14 @@ class Viewport(QOpenGLWidget):
                     center[i] + rel[i] * cos_a + cross[i] * sin_a
                     + u[i] * dot * (1.0 - cos_a) for i in range(3))
             else:
-                world = list(world)
-                world[idx] = center[idx] + (world[idx] - center[idx]) * amount
-                world = tuple(world)
+                rel = tuple(world[i] - center[i] for i in range(3))
+                along = sum(rel[i] * u[i] for i in range(3))
+                world = tuple(world[i] + u[i] * (amount - 1.0) * along
+                              for i in range(3))
+            share = state.get("edit_weights", {}).get(vertex, 1.0)
+            if share != 1.0:
+                world = tuple(start[i] + (world[i] - start[i]) * share
+                              for i in range(3))
             changed[vertex] = apply_matrix(state["edit_inverse"], world)
 
         # Every step starts from the exact pre-drag arrays. A drag
@@ -2796,7 +3035,7 @@ class Viewport(QOpenGLWidget):
         point = tuple(origin[i] + direction[i] * t for i in range(3))
         mode, axis = state["mode"], state["axis"]
         idx = ("x", "y", "z").index(axis)
-        u = _gizmo_axis_frame(axis)[0]
+        u = state["axes"][axis]
         if mode == "move":
             delta = sum((point[i] - state["grab_point"][i]) * u[i]
                         for i in range(3))
@@ -2809,7 +3048,7 @@ class Viewport(QOpenGLWidget):
                     "position", idx,
                     state["start"]["position"][idx] + delta)
         elif mode == "rotate":
-            _u, p, q = _gizmo_axis_frame(axis)
+            _u, p, q = self._axis_frame(state["axes"], axis)
             rel = tuple(point[i] - state["center"][i] for i in range(3))
             angle = math.atan2(sum(rel[i] * q[i] for i in range(3)),
                                sum(rel[i] * p[i] for i in range(3)))
@@ -2856,6 +3095,10 @@ class Viewport(QOpenGLWidget):
         # press state is recorded, so the release cannot re-pick.
         if event.button() == QtCore.Qt.LeftButton:
             pos = event.position().toPoint()
+            if self._knife_active:
+                self._knife_click(pos.x(), pos.y())
+                super().mousePressEvent(event)
+                return
             hit = self.pick_gizmo(pos.x(), pos.y())
             if hit is not None and self._start_gizmo_drag(hit[0], pos.x(),
                                                           pos.y()):

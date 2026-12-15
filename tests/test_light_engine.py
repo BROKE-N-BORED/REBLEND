@@ -14017,17 +14017,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-m4", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-tx", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-m4-RELEASE.zip",
+            "name": "REBLEND-v0.2-tx-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-m4-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-tx-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14041,7 +14041,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-m4", with_sha=True):
+    def _release(self, tag="v0.2-tx", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14069,13 +14069,13 @@ class UpdaterTests(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as archive:
             archive.writestr("main.py", replace_main)
             archive.writestr("light_engine/__init__.py",
-                             "__version__ = \"0.2-m4\"\n")
+                             "__version__ = \"0.2-tx\"\n")
             archive.writestr("newfile.txt", "new\n")
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-m4"):
+    def _stage(self, tmp, app=None, tag="v0.2-tx"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14099,27 +14099,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-m3, so the updater
+        # Pinned: this tree ships as v0.2-m4, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-m3")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-m4")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-m3")
+        payload = _release_payload(tag="v0.2-m4")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-m3")
+        self.assertEqual(result["latest"], "v0.2-m4")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-m4")).encode()}))
+                    _release_payload(tag="v0.2-tx")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-m4")
+        self.assertEqual(result["latest"], "v0.2-tx")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14188,10 +14188,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-m4", "assets": [
+        payload = {"tag_name": "v0.2-tx", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-m4-RELEASE.zip",
+            {"name": "REBLEND-v0.2-tx-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14270,7 +14270,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-m4")
+            self.assertEqual(pending["tag"], "v0.2-tx")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14280,7 +14280,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-m4",
+            release = {"tag": "v0.2-tx",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14302,7 +14302,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-m4",
+            release = {"tag": "v0.2-tx",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14318,7 +14318,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-m4",
+            release = {"tag": "v0.2-tx",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14336,7 +14336,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-m4",
+            release = {"tag": "v0.2-tx",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14356,12 +14356,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-m4")
+            self.assertEqual(result["tag"], "v0.2-tx")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-m4",
+            self.assertIn("v0.2-tx",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14404,7 +14404,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-m4", "sha256": digest,
+                {"tag": "v0.2-tx", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14423,7 +14423,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-m4", "sha256": digest,
+                {"tag": "v0.2-tx", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14448,7 +14448,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-m4", "sha256": digest,
+                {"tag": "v0.2-tx", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14474,7 +14474,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-m4"}))
+                json.dumps({"tag": "v0.2-tx"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14588,7 +14588,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-m4", with_sha=True):
+    def _release(self, tag="v0.2-tx", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14638,15 +14638,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-m3",
-                    "release": self._release(tag="v0.2-m3")}
+            return {"state": "current", "latest": "v0.2-m4",
+                    "release": self._release(tag="v0.2-m4")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-m3", self._infos[0][1])
+        self.assertIn("v0.2-m4", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14666,8 +14666,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-m3",
-                    "release": self._release(tag="v0.2-m3")}
+            return {"state": "current", "latest": "v0.2-m4",
+                    "release": self._release(tag="v0.2-m4")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14696,14 +14696,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-m4",
+            return {"state": "newer", "latest": "v0.2-tx",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-m4", self._questions[0][1])
+        self.assertIn("v0.2-tx", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14714,7 +14714,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-m4",
+            return {"state": "newer", "latest": "v0.2-tx",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14822,7 +14822,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-m4")
+            self.assertEqual(pending["tag"], "v0.2-tx")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14834,7 +14834,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-m3",
+            return {"state": "current", "latest": "v0.2-m4",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -15599,14 +15599,14 @@ class PackTests(unittest.TestCase):
 
     def test_requirement_status(self):
         status, _msg = packs_mod.requirement_status(
-            ">=0.2", "0.2-m3")
+            ">=0.2", "0.2-m4")
         self.assertEqual(status, "ok")
         status, message = packs_mod.requirement_status(
-            ">=9.9", "0.2-m3")
+            ">=9.9", "0.2-m4")
         self.assertEqual(status, "refused")
         self.assertIn("9.9", message)
         status, _msg = packs_mod.requirement_status(
-            "banana", "0.2-m3")
+            "banana", "0.2-m4")
         self.assertEqual(status, "warning")
 
 
@@ -17416,7 +17416,7 @@ class QtMeshConstructionTests(unittest.TestCase):
                 "exactly in place")
         refused(lambda: window._apply_mesh_tool("create_face"),
                 "not from faces")
-        refused(lambda: window._apply_mesh_tool("bevel"),
+        refused(lambda: window._apply_mesh_tool("banana"),
                 "Unknown mesh tool")
         window._set_work_mode("object")
         refused(lambda: window._apply_mesh_tool("extrude"),
@@ -17646,6 +17646,826 @@ class QtMeshConstructionTests(unittest.TestCase):
             "position": [[0, [0.0, 0.0, 0.0]]]}
         refused("plain", "animation keys")
         window.close()
+
+
+class MeshPrecisionTests(unittest.TestCase):
+    """M4 headless precision: honest triangle loop cut, knife, and
+    bevel, proportional shares and pivots, snapping, normals, and
+    smooth or flat shading, with plain-words refusals.
+
+    The shared box is M3's 100 x 80 x 60 cm box; its vertical
+    edges are 10, 12, 13, and 15, its top border 5, 6, 8, and 9.
+    """
+
+    def _assert_closed(self, mesh):
+        # Watertight and faced one way: every edge used twice,
+        # once in each direction.
+        self.assertEqual(set(_m3_edge_uses(mesh).values()), {2})
+        directed = {}
+        for face in meshedit_mod.MeshTopology(mesh).faces:
+            for i in range(3):
+                edge = (face[i], face[(i + 1) % 3])
+                directed[edge] = directed.get(edge, 0) + 1
+        self.assertEqual(set(directed.values()), {1})
+
+    def _refused(self, words, call):
+        with self.assertRaises(meshedit_mod.MeshEditError) as caught:
+            call()
+        self.assertIn(words, str(caught.exception))
+
+    def test_loop_cut_box_exact_offset_uvs_and_selection(self):
+        mesh = _m1_box_mesh()
+        result, mode, selection = meshedit_mod.loop_cut(
+            mesh, "edge", {10}, 0.0)
+        self.assertEqual(mode, "edge")
+        self.assertEqual(_m3_counts(result), (52, 16, 42, 28))
+        self._assert_closed(result)
+        topology = meshedit_mod.MeshTopology(result)
+        # Eight cut edges all the way around at z = 0: the four
+        # borders and the four diagonals are all real, so the
+        # loop has a vertex on each.
+        self.assertEqual(len(selection), 8)
+        self.assertEqual({topology.vertex_positions[v][2]
+                          for e in selection
+                          for v in topology.edges[e]}, {0.0})
+        self.assertEqual(
+            {p for p in topology.vertex_positions if p[2] == 0.0},
+            {(50.0, -40.0, 0.0), (0.0, -40.0, 0.0),
+             (-50.0, -40.0, 0.0), (-50.0, 40.0, 0.0),
+             (0.0, 40.0, 0.0), (50.0, 40.0, 0.0),
+             (50.0, 0.0, 0.0), (-50.0, 0.0, 0.0)})
+        # Cut UVs are the faces' own, halfway up each side.
+        self.assertEqual(
+            {tuple(result["uvs"][i * 2:i * 2 + 2])
+             for i in range(len(result["positions"]) // 3)
+             if result["positions"][i * 3 + 2] == 0.0},
+            {(0.0, 0.5), (0.5, 0.5), (1.0, 0.5)})
+        # The Amount is centimetres from the middle, positive up
+        # a standing edge whichever end the topology lists first.
+        for offset, height in ((10.0, 10.0), (-15.0, -15.0)):
+            moved, _mode, loop = meshedit_mod.loop_cut(
+                mesh, "edge", {10}, offset)
+            fresh = meshedit_mod.MeshTopology(moved)
+            self.assertEqual({fresh.vertex_positions[v][2]
+                              for e in loop for v in fresh.edges[e]},
+                             {height})
+            self._assert_closed(moved)
+
+    def test_loop_cut_cylinder_separate_shape_and_refusals(self):
+        cylinder = geometry.tessellate_indexed(
+            "cylinder", {"radius": 40.0, "height": 100.0,
+                         "segments": 12})
+        topology = meshedit_mod.MeshTopology(cylinder)
+        standing = next(
+            i for i, e in enumerate(topology.edges)
+            if topology.vertex_positions[e[0]][:2]
+            == topology.vertex_positions[e[1]][:2]
+            and abs(topology.vertex_positions[e[0]][0]) > 1.0)
+        result, _mode, selection = meshedit_mod.loop_cut(
+            cylinder, "edge", {standing}, 0.0)
+        self.assertEqual(_m3_counts(result), (89, 50, 144, 96))
+        self.assertEqual(len(selection), 24)
+        self._assert_closed(result)
+        # A separate shape in the same object is not cut.
+        other = _m3_translated_box((100.0, 80.0, 60.0),
+                                   (300.0, 0.0, 0.0))
+        joined, _m, _s = meshedit_mod.join_meshes(_m1_box_mesh(), other)
+        result, _mode, selection = meshedit_mod.loop_cut(
+            joined, "edge", {10}, 0.0)
+        self.assertEqual(_m3_counts(result), (88, 24, 60, 40))
+        self.assertEqual(len(selection), 8)
+        self.assertEqual(
+            len([p for p in meshedit_mod.MeshTopology(
+                result).vertex_positions if p[0] > 200.0]), 8)
+        mesh = _m1_box_mesh()
+        self._refused("exactly one edge", lambda: meshedit_mod.loop_cut(
+            mesh, "edge", {10, 12}, 0.0))
+        self._refused("exactly one edge", lambda: meshedit_mod.loop_cut(
+            mesh, "edge", set(), 0.0))
+        self._refused("edge select", lambda: meshedit_mod.loop_cut(
+            mesh, "face", {2}, 0.0))
+        self._refused("60.0 cm long", lambda: meshedit_mod.loop_cut(
+            mesh, "edge", {10}, 30.0))
+        self._refused("middle", lambda: meshedit_mod.loop_cut(
+            mesh, "edge", {10}, float("nan")))
+
+    def test_knife_cuts_selected_faces_only_and_refusals(self):
+        mesh = _m1_box_mesh()
+        result, mode, selection = meshedit_mod.knife_cut(
+            mesh, "face", {2, 3}, (-40.0, 0.0, 30.0),
+            (40.0, 0.0, 30.0), (0.0, 0.0, -1.0))
+        self.assertEqual(mode, "edge")
+        self.assertEqual(_m3_counts(result), (42, 11, 27, 18))
+        self._assert_closed(result)
+        topology = meshedit_mod.MeshTopology(result)
+        # The cut runs across the top and nowhere else: its new
+        # vertices are on the top, the bottom keeps its corners,
+        # and neighbours only gained the shared points.
+        self.assertEqual(
+            {p for p in topology.vertex_positions if p[1] == 0.0},
+            {(50.0, 0.0, 30.0), (0.0, 0.0, 30.0),
+             (-50.0, 0.0, 30.0)})
+        self.assertEqual(len(selection), 2)
+        self._refused("does not cross", lambda: meshedit_mod.knife_cut(
+            mesh, "face", {2, 3}, (-40.0, 90.0, 30.0),
+            (40.0, 90.0, 30.0), (0.0, 0.0, -1.0)))
+        self._refused("one place", lambda: meshedit_mod.knife_cut(
+            mesh, "face", {2, 3}, (0.0, 0.0, 30.0),
+            (0.0, 0.0, 30.0), (0.0, 0.0, -1.0)))
+        self._refused("camera", lambda: meshedit_mod.knife_cut(
+            mesh, "face", {2, 3}, (0.0, 0.0, 30.0),
+            (0.0, 0.0, -30.0), (0.0, 0.0, -1.0)))
+        self._refused("at least one face",
+                      lambda: meshedit_mod.knife_cut(
+                          mesh, "face", set(), (-40.0, 0.0, 30.0),
+                          (40.0, 0.0, 30.0), (0.0, 0.0, -1.0)))
+
+    def test_bevel_box_and_cylinder_exact_closed_uvs(self):
+        mesh = _m1_box_mesh()
+        cases = (({10}, 10.0, (50, 12, 30, 20), 4),
+                 ({10, 12, 13, 15}, 10.0, (92, 24, 66, 44), 16),
+                 ({5, 6, 8, 9}, 8.0, (72, 18, 48, 32), 14),
+                 ({6, 8, 15}, 8.0, (70, 18, 48, 32), 12),
+                 ({0, 1, 3, 4, 5, 6, 8, 9, 10, 12, 13, 15}, 8.0,
+                  (132, 36, 102, 68), 44))
+        for edges, width, counts, made in cases:
+            result, mode, selection = meshedit_mod.bevel_edges(
+                mesh, "edge", edges, width)
+            self.assertEqual(mode, "face")
+            self.assertEqual(_m3_counts(result), counts)
+            self.assertEqual(len(selection), made)
+            self._assert_closed(result)
+            points = meshedit_mod.MeshTopology(result).vertex_positions
+            self.assertEqual(
+                [(min(p[i] for p in points), max(p[i] for p in points))
+                 for i in range(3)],
+                [(-50.0, 50.0), (-40.0, 40.0), (-30.0, 30.0)])
+        # Four standing corners, chamfered ten centimetres into
+        # each side, and the strips and caps carry whole 0..1
+        # tiles.
+        result, _mode, selection = meshedit_mod.bevel_edges(
+            mesh, "edge", {10, 12, 13, 15}, 10.0)
+        points = meshedit_mod.MeshTopology(result).vertex_positions
+        self.assertIn((40.0, -40.0, -30.0), points)
+        self.assertEqual(
+            {tuple(result["uvs"][result["indices"][f * 3 + i] * 2:
+                                 result["indices"][f * 3 + i] * 2 + 2])
+             for f in selection for i in range(3)},
+            {(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0)})
+        cylinder = geometry.tessellate_indexed(
+            "cylinder", {"radius": 40.0, "height": 100.0,
+                         "segments": 12})
+        topology = meshedit_mod.MeshTopology(cylinder)
+        rim = {i for i, e in enumerate(topology.edges)
+               if all(topology.vertex_positions[v][2] == 50.0
+                      for v in e)
+               and all(abs(topology.vertex_positions[v][0])
+                       + abs(topology.vertex_positions[v][1]) > 1.0
+                       for v in e)}
+        self.assertEqual(len(rim), 12)
+        result, _mode, selection = meshedit_mod.bevel_edges(
+            cylinder, "edge", rim, 5.0)
+        self.assertEqual(_m3_counts(result), (195, 50, 144, 96))
+        self.assertEqual(len(selection), 36)
+        self._assert_closed(result)
+
+    def test_bevel_refusals_plain_and_input_untouched(self):
+        mesh = _m1_box_mesh()
+        before = copy.deepcopy(mesh)
+        self._refused("edge select", lambda: meshedit_mod.bevel_edges(
+            mesh, "face", {2}, 5.0))
+        self._refused("at least one edge",
+                      lambda: meshedit_mod.bevel_edges(
+                          mesh, "edge", set(), 5.0))
+        self._refused("above zero", lambda: meshedit_mod.bevel_edges(
+            mesh, "edge", {10}, 0.0))
+        self._refused("too wide", lambda: meshedit_mod.bevel_edges(
+            mesh, "edge", {10, 12, 13, 15}, 45.0))
+        opened, _part = meshedit_mod.separate_geometry(
+            mesh, "face", {2, 3})
+        topology = meshedit_mod.MeshTopology(opened)
+        border = next(i for i, e in enumerate(topology.edges)
+                      if all(topology.vertex_positions[v][2] == 30.0
+                             for v in e))
+        self._refused("exactly two faces",
+                      lambda: meshedit_mod.bevel_edges(
+                          opened, "edge", {border}, 5.0))
+        flipped, _m, _s = meshedit_mod.flip_faces(mesh, "face", {4})
+        self._refused("Recalculate", lambda: meshedit_mod.bevel_edges(
+            flipped, "edge", {10}, 5.0))
+        self.assertEqual(mesh, before)
+
+    def test_proportional_weights_and_pivots(self):
+        topology = meshedit_mod.MeshTopology(_m1_box_mesh())
+        weights = meshedit_mod.proportional_weights(topology, {0}, 100.0)
+        # Selected takes all of it, 60 cm above takes
+        # (1 - 0.36)^2, 80 cm away (1 - 0.64)^2, and the vertex
+        # exactly at the rim is not carried at all.
+        self.assertEqual(set(weights), {0, 1, 4})
+        self.assertEqual(weights[0], 1.0)
+        self.assertAlmostEqual(weights[4], 0.4096)
+        self.assertAlmostEqual(weights[1], 0.1296)
+        self.assertEqual(meshedit_mod.proportional_weights(
+            topology, set(), 100.0), {})
+        self._refused("above zero",
+                      lambda: meshedit_mod.proportional_weights(
+                          topology, {0}, 0.0))
+        self.assertIsNone(meshedit_mod.pivot_point(
+            topology, "vertex", set(), "origin"))
+        chosen = {0, 1, 5}
+        self.assertEqual(meshedit_mod.pivot_point(
+            topology, "vertex", chosen, "origin"), (0.0, 0.0, 0.0))
+        self.assertEqual(meshedit_mod.pivot_point(
+            topology, "vertex", chosen, "bounds"), (0.0, 0.0, 0.0))
+        centre = meshedit_mod.pivot_point(
+            topology, "vertex", {0, 1, 1, 6}, "selection")
+        self.assertAlmostEqual(centre[0], -50.0 / 3.0)
+        self.assertEqual(meshedit_mod.pivot_point(
+            topology, "vertex", {0, 5}, "bounds"), (0.0, -40.0, 0.0))
+        with self.assertRaises(ValueError):
+            meshedit_mod.pivot_point(topology, "vertex", {0}, "active")
+
+    def test_snap_to_vertex_edge_and_face_keeps_shape(self):
+        small = _m3_translated_box((20.0, 20.0, 20.0), (0.0, 0.0, 0.0))
+        far = _m3_translated_box((20.0, 20.0, 20.0), (100.0, 0.0, 0.0))
+        joined, _m, _s = meshedit_mod.join_meshes(small, far)
+        for target, centre in (("vertex", (90.0, -10.0, -10.0)),
+                               ("edge", (90.0, 0.0, 0.0)),
+                               ("face", (90.0, 0.0, 0.0))):
+            result, mode, selection = meshedit_mod.snap_selection(
+                joined, "vertex", set(range(8)), target)
+            self.assertEqual(mode, "vertex")
+            self.assertEqual(_m3_counts(result), (72, 16, 36, 24))
+            topology = meshedit_mod.MeshTopology(result)
+            moved = [topology.vertex_positions[v] for v in selection]
+            self.assertEqual(len(moved), 8)
+            self.assertEqual(tuple(sum(p[i] for p in moved) / 8.0
+                                   for i in range(3)), centre)
+            # One distance for the whole selection: still a
+            # 20 cm cube, never collapsed onto the target.
+            self.assertEqual([max(p[i] for p in moved)
+                              - min(p[i] for p in moved)
+                              for i in range(3)], [20.0] * 3)
+        self._refused("clear of the selection",
+                      lambda: meshedit_mod.snap_selection(
+                          _m1_box_mesh(), "vertex", set(range(8)),
+                          "vertex"))
+        self._refused("snap first", lambda: meshedit_mod.snap_selection(
+            _m1_box_mesh(), "vertex", set(), "face"))
+
+    def test_flip_and_recalculate_normals(self):
+        mesh = _m1_box_mesh()
+        flipped, mode, selection = meshedit_mod.flip_faces(
+            mesh, "face", {2})
+        self.assertEqual((mode, selection), ("face", {2}))
+        self.assertEqual(_m3_face_values(flipped, 2, "normals", 3),
+                         [[0.0, 0.0, -1.0]] * 3)
+        self.assertEqual(_m3_face_values(flipped, 3, "normals", 3),
+                         [[0.0, 0.0, 1.0]] * 3)
+        result, _mode, turned = meshedit_mod.recalculate_normals(flipped)
+        self.assertEqual(turned, {2})
+        self._assert_closed(result)
+        self.assertEqual(_m3_face_values(result, 2, "normals", 3),
+                         [[0.0, 0.0, 1.0]] * 3)
+        # An inside-out box comes back a box, by signed volume.
+        inside, _m, _s = meshedit_mod.flip_faces(
+            mesh, "face", set(range(12)))
+        result, _mode, turned = meshedit_mod.recalculate_normals(inside)
+        self.assertEqual(turned, set(range(12)))
+        self._assert_closed(result)
+        # An open surface keeps its first face and the rest agree.
+        opened, _part = meshedit_mod.separate_geometry(
+            mesh, "face", {2, 3})
+        wrong, _m, _s = meshedit_mod.flip_faces(opened, "face", {2})
+        result, _mode, turned = meshedit_mod.recalculate_normals(wrong)
+        self.assertEqual(turned, {2})
+        # Stored normals that no longer match are repaired too.
+        custom = _m1_box_mesh()
+        custom["normals"] = [0.0, 0.0, 1.0] * 36
+        result, _mode, turned = meshedit_mod.recalculate_normals(custom)
+        self.assertEqual(turned, set())
+        self.assertEqual(_m3_face_values(result, 0, "normals", 3),
+                         [[0.0, 0.0, -1.0]] * 3)
+
+    def test_shade_smooth_and_flat_by_selection(self):
+        mesh = _m1_box_mesh()
+        smooth, mode, selection = meshedit_mod.shade_faces(
+            mesh, "face", set(range(12)), smooth=True)
+        self.assertEqual((mode, selection), ("face", set(range(12))))
+        topology = meshedit_mod.MeshTopology(smooth)
+        # Every copy of a corner carries one shared normal, and
+        # the copies themselves stay: the UV seams are untouched.
+        for vertex in range(8):
+            self.assertEqual(
+                len({tuple(smooth["normals"][r * 3:r * 3 + 3])
+                     for r in topology.vertex_render_indices[vertex]}),
+                1)
+        self.assertEqual(sorted(smooth["uvs"]), sorted(mesh["uvs"]))
+        self.assertEqual(
+            tuple(smooth["normals"][
+                topology.vertex_render_indices[0][0] * 3:
+                topology.vertex_render_indices[0][0] * 3 + 3]),
+            (-1.0 / 3.0, -2.0 / 3.0, -2.0 / 3.0))
+        # A later geometry tool rebuilds normals from the render
+        # vertices, as the docs say, so a seam goes crisp again.
+        later, _m, _s = meshedit_mod.loop_cut(smooth, "edge", {10}, 0.0)
+        self.assertIn([0.0, 0.0, -1.0],
+                      _m3_face_values(later, 0, "normals", 3))
+        cylinder = geometry.tessellate_indexed(
+            "cylinder", {"radius": 40.0, "height": 100.0,
+                         "segments": 12})
+        flat, _mode, selection = meshedit_mod.shade_faces(
+            cylinder, "face", {0, 1}, smooth=False)
+        self.assertEqual(selection, {0, 1})
+        self.assertEqual(_m3_counts(flat), (68, 26, 72, 48))
+        for face in (0, 1):
+            normals = _m3_face_values(flat, face, "normals", 3)
+            self.assertEqual(normals, [normals[0]] * 3)
+            self.assertAlmostEqual(normals[0][2], 0.0)
+        self._refused("at least one face",
+                      lambda: meshedit_mod.shade_faces(
+                          mesh, "face", set()))
+
+    def test_hard_surface_prop_save_reload_export(self):
+        # A crate the way a person details it: a loop around the
+        # middle, the standing corners bevelled, a knife line
+        # across the top. Closed at every step.
+        mesh, _m, _s = meshedit_mod.loop_cut(
+            _m1_box_mesh(), "edge", {10}, 0.0)
+        topology = meshedit_mod.MeshTopology(mesh)
+        standing = {i for i, e in enumerate(topology.edges)
+                    if topology.vertex_positions[e[0]][:2]
+                    == topology.vertex_positions[e[1]][:2]
+                    and abs(topology.vertex_positions[e[0]][0]) == 50.0
+                    and abs(topology.vertex_positions[e[0]][1]) == 40.0}
+        self.assertEqual(len(standing), 8)
+        mesh, _m, _s = meshedit_mod.bevel_edges(
+            mesh, "edge", standing, 6.0)
+        self.assertEqual(_m3_counts(mesh), (140, 36, 102, 68))
+        self._assert_closed(mesh)
+        topology = meshedit_mod.MeshTopology(mesh)
+        top = {i for i, f in enumerate(topology.faces)
+               if all(abs(topology.vertex_positions[v][2] - 30.0) < 1e-6
+                      for v in f)}
+        mesh, _m, cut = meshedit_mod.knife_cut(
+            mesh, "face", top, (-40.0, 0.0, 30.0), (40.0, 0.0, 30.0),
+            (0.0, 0.0, -1.0))
+        self.assertEqual(_m3_counts(mesh), (146, 39, 111, 74))
+        self.assertEqual(len(cut), 2)
+        self._assert_closed(mesh)
+        meshfile.validate_mesh(mesh)
+        obj = scene_mod.new_object("mesh", name="Crate")
+        obj["mesh_data"] = mesh
+        obj["mesh_revision"] = 3
+        scene = scene_mod.new_scene()
+        scene["objects"] = [obj]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "scene.json")
+            scene_mod.save_scene(scene, path)
+            loaded = scene_mod.load_scene(path)["objects"][0]
+            self.assertEqual(loaded["mesh_data"], mesh)
+            items, report = meshio_obj.plan_export([loaded])
+            self.assertEqual(report["triangles"], 74)
+            self.assertEqual(meshio_obj.export_obj(
+                [loaded], os.path.join(tmp, "crate.obj"),
+                scale=1.0)["objects"], 1)
+            self.assertEqual(meshio_glb.export_glb(
+                [loaded], os.path.join(tmp, "crate.glb"),
+                scale=1.0)["objects"], 1)
+
+    def test_precision_tools_never_touch_their_input(self):
+        mesh = _m1_box_mesh()
+        calls = (
+            lambda: meshedit_mod.loop_cut(mesh, "edge", {10}, 0.0),
+            lambda: meshedit_mod.knife_cut(
+                mesh, "face", {2, 3}, (-40.0, 0.0, 30.0),
+                (40.0, 0.0, 30.0), (0.0, 0.0, -1.0)),
+            lambda: meshedit_mod.bevel_edges(mesh, "edge", {10}, 5.0),
+            lambda: meshedit_mod.snap_selection(
+                mesh, "vertex", {0}, "face"),
+            lambda: meshedit_mod.flip_faces(mesh, "face", {2}),
+            lambda: meshedit_mod.recalculate_normals(mesh),
+            lambda: meshedit_mod.shade_faces(mesh, "face", {2, 3}),
+            lambda: meshedit_mod.shade_faces(
+                mesh, "face", {2, 3}, smooth=False),
+        )
+        for call in calls:
+            before = copy.deepcopy(mesh)
+            call()
+            self.assertEqual(mesh, before)
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtMeshPrecisionTests(unittest.TestCase):
+    """M4 GUI: the Precision menu in the Build row, every tool
+    through its real action, a two-click knife in the viewport,
+    proportional and local-axis gizmo drags, pivots, refusals that
+    change nothing, and one undo step per finished tool."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = QtWidgets.QApplication.instance()
+        if cls._app is None:
+            cls._app = QtWidgets.QApplication([])
+        from light_engine.window import MainWindow
+        cls.MainWindow = MainWindow
+
+    def _pump(self, rounds=8):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(rounds):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(25)
+
+    def _window(self, obj=None):
+        if obj is None:
+            obj = scene_mod.new_object("mesh", name="Crate")
+            obj.update({"id": "crate", "mesh_data": _m1_box_mesh(),
+                        "mesh_revision": 0})
+        scene = scene_mod.new_scene()
+        scene["objects"] = [obj]
+        window = self.MainWindow(scene=scene)
+        window.resize(1366, 768)
+        window.show()
+        self._pump()
+        window._select(obj["id"])
+        vp = window._viewport
+        vp.target = tuple(obj.get("position", [0, 0, 0]))
+        vp.distance = 520.0
+        vp.azimuth = -126.0
+        vp.elevation = 29.0
+        self._pump(4)
+        return window
+
+    def _enter(self, window, mode="face", selection=()):
+        self.assertTrue(window._enter_edit_mode())
+        window._set_element_mode(mode)
+        window._viewport.set_edit_selection(set(selection))
+        window._sync_edit_controls()
+        self._pump(3)
+        return window._viewport
+
+    def _mesh(self, window):
+        return scene_mod.find_object(window.scene, "crate")["mesh_data"]
+
+    def _screen(self, vp, world):
+        from PySide6 import QtCore, QtGui
+        proj, view = vp._matrices()
+        mapped = (proj * view).map(QtGui.QVector3D(*world))
+        return QtCore.QPoint(
+            int(round((mapped.x() + 1) / 2 * vp.width())),
+            int(round((1 - mapped.y()) / 2 * vp.height())))
+
+    def _press_handle(self, window, mode, axis):
+        from PySide6 import QtCore
+        from PySide6.QtTest import QTest
+        from light_engine.geometry import gizmo_size
+        vp = window._viewport
+        window._set_gizmo_mode(mode)
+        self._pump(3)
+        center, size = vp._gizmo_center(), gizmo_size(vp.distance)
+        u = vp._gizmo_axes()[axis]
+        point = self._screen(vp, tuple(
+            center[i] + 0.5 * size * u[i] for i in range(3)))
+        QTest.mousePress(vp, QtCore.Qt.LeftButton,
+                         QtCore.Qt.NoModifier, point, 30)
+        self._pump(3)
+        self.assertIsNotNone(vp._gizmo_drag)
+        self.assertEqual(vp._gizmo_drag["axis"], axis)
+        return point
+
+    def _release(self, vp, point):
+        from PySide6 import QtCore
+        from PySide6.QtTest import QTest
+        QTest.mouseRelease(vp, QtCore.Qt.LeftButton,
+                           QtCore.Qt.NoModifier, point, 30)
+        self._pump(3)
+
+    def _knife_clicks(self, window, first, second):
+        from PySide6 import QtCore
+        from PySide6.QtTest import QTest
+        vp = window._viewport
+        obj = scene_mod.find_object(window.scene, "crate")
+        for projected in vp._project_local_points(
+                [first, second], vp._model_matrix(obj)):
+            point = QtCore.QPoint(int(round(projected[0])),
+                                  int(round(projected[1])))
+            self.assertIsNotNone(vp.knife_point_at(point.x(),
+                                                   point.y()))
+            QTest.mouseClick(vp, QtCore.Qt.LeftButton,
+                             QtCore.Qt.NoModifier, point, 30)
+            self._pump(3)
+
+    def test_precision_menu_fit_defaults_session_choices(self):
+        window = self._window()
+        self.assertFalse(window._build_row.isVisible())
+        self.assertLessEqual(window.minimumSizeHint().width(), 900)
+        vp = self._enter(window)
+        self.assertTrue(window._precision_button.isVisible())
+        self.assertEqual(window._precision_button.text(), "Precision")
+        self.assertEqual(
+            [a.text() for a in window._precision_menu.actions()
+             if a.text()],
+            ["Loop cut", "Knife", "Bevel", "Proportional editing",
+             "Pivot", "Axes", "Snap selection",
+             "Recalculate normals", "Flip faces", "Shade smooth",
+             "Shade flat"])
+        self.assertEqual(
+            set(window._precision_actions),
+            {"loop_cut", "knife", "bevel", "snap_vertex", "snap_edge",
+             "snap_face", "recalculate", "flip", "shade_smooth",
+             "shade_flat"})
+        for control in list(window._precision_actions.values()) \
+                + list(window._pivot_actions.values()) \
+                + list(window._orientation_actions.values()) \
+                + [window._proportional_action,
+                   window._precision_button]:
+            self.assertTrue(control.toolTip())
+            self.assertNotIn("&", control.text())
+        # One row at 1366x768, viewport first: the row fits the
+        # centre pane it sits in and the slider keeps real width.
+        self.assertLessEqual(window._build_row.minimumSizeHint().width(),
+                             window._build_row.width())
+        self.assertGreaterEqual(window._build_amount_slider.width(), 80)
+        self.assertGreater(vp.height(), 400)
+        self.assertEqual((vp.edit_pivot, vp.edit_orientation,
+                          vp.proportional_enabled, vp.knife_active),
+                         ("selection", "world", False, False))
+        self.assertEqual(vp.edit_selection, set())
+        before = copy.deepcopy(window.scene)
+        window._pivot_actions["origin"].trigger()
+        window._orientation_actions["local"].trigger()
+        window._build_amount_spin.setValue(80.0)
+        window._proportional_action.trigger()
+        self._pump(3)
+        self.assertEqual((vp.edit_pivot, vp.edit_orientation,
+                          vp.proportional_enabled,
+                          vp.proportional_radius),
+                         ("origin", "local", True, 80.0))
+        self.assertIn("80.0 cm", window.statusBar().currentMessage())
+        self.assertEqual(window.scene, before)
+        self.assertEqual(len(window._undo_stack), 0)
+        self.assertFalse(window.isWindowModified())
+        window.close()
+
+    def test_loop_cut_and_bevel_actions_undo_redo(self):
+        window = self._window()
+        vp = self._enter(window, "edge", {10})
+        original = copy.deepcopy(self._mesh(window))
+        window._build_amount_spin.setValue(0.0)
+        window._precision_actions["loop_cut"].trigger()
+        self._pump(3)
+        self.assertEqual(_m3_counts(self._mesh(window)),
+                         (52, 16, 42, 28))
+        self.assertEqual(set(_m3_edge_uses(self._mesh(window)).values()),
+                         {2})
+        self.assertEqual(vp.edit_element_mode, "edge")
+        self.assertEqual(len(vp.edit_selection), 8)
+        self.assertEqual(len(window._undo_stack), 1)
+        looped = copy.deepcopy(self._mesh(window))
+        window.undo()
+        self.assertEqual(self._mesh(window), original)
+        window.redo()
+        self.assertEqual(self._mesh(window), looped)
+        topology = vp.edit_topology()
+        standing = {i for i, e in enumerate(topology.edges)
+                    if topology.vertex_positions[e[0]][:2]
+                    == topology.vertex_positions[e[1]][:2]
+                    and abs(topology.vertex_positions[e[0]][0]) == 50.0
+                    and abs(topology.vertex_positions[e[0]][1]) == 40.0}
+        vp.set_edit_selection(standing)
+        window._build_amount_spin.setValue(6.0)
+        window._precision_actions["bevel"].trigger()
+        self._pump(3)
+        self.assertEqual(_m3_counts(self._mesh(window)),
+                         (140, 36, 102, 68))
+        self.assertEqual(set(_m3_edge_uses(self._mesh(window)).values()),
+                         {2})
+        self.assertEqual(len(window._undo_stack), 2)
+        window.undo()
+        self.assertEqual(self._mesh(window), looped)
+        window.close()
+
+    def test_knife_two_real_clicks_escape_and_undo(self):
+        from PySide6 import QtCore
+        from PySide6.QtTest import QTest
+        window = self._window()
+        vp = self._enter(window, "face", {2, 3})
+        original = copy.deepcopy(self._mesh(window))
+        window._precision_actions["knife"].trigger()
+        self._pump(3)
+        self.assertTrue(vp.knife_active)
+        self.assertIn("first point", window.statusBar().currentMessage())
+        window.activateWindow()
+        vp.setFocus()
+        QTest.keyClick(vp, QtCore.Qt.Key_Escape)
+        self._pump(3)
+        self.assertFalse(vp.knife_active)
+        self.assertEqual(self._mesh(window), original)
+        self.assertEqual(len(window._undo_stack), 0)
+        window._precision_actions["knife"].trigger()
+        self._knife_clicks(window, (-30.0, 0.0, 30.0),
+                           (30.0, 0.0, 30.0))
+        self.assertFalse(vp.knife_active)
+        self.assertEqual(vp.edit_topology().face_count, 18)
+        self.assertEqual(set(_m3_edge_uses(self._mesh(window)).values()),
+                         {2})
+        self.assertEqual(vp.edit_element_mode, "edge")
+        self.assertEqual(len(vp.edit_selection), 2)
+        self.assertEqual(len(window._undo_stack), 1)
+        cut = copy.deepcopy(self._mesh(window))
+        window.undo()
+        self.assertEqual(self._mesh(window), original)
+        window.redo()
+        self.assertEqual(self._mesh(window), cut)
+        window.close()
+
+    def test_precision_refusals_no_undo_or_modified(self):
+        window = self._window()
+        vp = self._enter(window, "edge", set())
+
+        def refused(name, words):
+            before = copy.deepcopy(window.scene)
+            window._precision_actions[name].trigger()
+            self._pump(3)
+            self.assertIn(words, window.statusBar().currentMessage())
+            self.assertEqual(window.scene, before)
+            self.assertEqual(len(window._undo_stack), 0)
+            self.assertFalse(window.isWindowModified())
+
+        refused("loop_cut", "exactly one edge")
+        refused("bevel", "at least one edge")
+        refused("knife", "faces to cut first")
+        vp.set_edit_selection({10, 12, 13, 15})
+        window._build_amount_spin.setValue(45.0)
+        refused("bevel", "too wide")
+        window._set_element_mode("vertex")
+        vp.set_edit_selection(set(range(8)))
+        refused("snap_face", "clear of the selection")
+        window._set_element_mode("face")
+        vp.set_edit_selection(set())
+        refused("flip", "at least one face")
+        refused("shade_smooth", "at least one face")
+        window.close()
+
+    def test_proportional_drag_falloff_one_undo(self):
+        window = self._window()
+        vp = self._enter(window, "vertex", {0})
+        before = list(vp.edit_topology().vertex_positions)
+        window._build_amount_spin.setValue(100.0)
+        window._proportional_action.trigger()
+        point = self._press_handle(window, "move", "z")
+        vp._apply_edit_drag("move", "z", 20.0)
+        self._release(vp, point)
+        after = vp.edit_topology().vertex_positions
+        self.assertAlmostEqual(after[0][2], before[0][2] + 20.0)
+        self.assertAlmostEqual(after[4][2],
+                               before[4][2] + 20.0 * 0.4096)
+        self.assertAlmostEqual(after[1][2],
+                               before[1][2] + 20.0 * 0.1296)
+        for vertex in (2, 3, 5, 6, 7):
+            self.assertEqual(after[vertex], before[vertex])
+        self.assertEqual(len(window._undo_stack), 1)
+        window.undo()
+        self.assertEqual(vp.edit_topology().vertex_positions, before)
+        window.close()
+
+    def test_local_axes_and_pivots_under_rotation(self):
+        obj = scene_mod.new_object("mesh", name="Crate")
+        obj.update({"id": "crate", "mesh_data": _m1_box_mesh(),
+                    "mesh_revision": 0,
+                    "position": [10.0, 20.0, 0.0],
+                    "rotation": [0.0, 0.0, 90.0]})
+        window = self._window(obj)
+        vp = self._enter(window, "vertex", {0, 5})
+        window._orientation_actions["local"].trigger()
+        axes = vp._gizmo_axes()
+        self.assertAlmostEqual(axes["x"][0], 0.0, places=6)
+        self.assertAlmostEqual(axes["x"][1], 1.0, places=6)
+        self.assertAlmostEqual(axes["y"][0], -1.0, places=6)
+        window._pivot_actions["origin"].trigger()
+        self.assertEqual(vp._gizmo_center(), (10.0, 20.0, 0.0))
+        window._pivot_actions["bounds"].trigger()
+        # Local bounds middle (0, -40, 0), turned a quarter turn
+        # and placed: (10 + 40, 20, 0).
+        center = vp._gizmo_center()
+        self.assertAlmostEqual(center[0], 50.0, places=6)
+        self.assertAlmostEqual(center[1], 20.0, places=6)
+        before = list(vp.edit_topology().vertex_positions)
+        point = self._press_handle(window, "move", "x")
+        vp._apply_edit_drag("move", "x", 10.0)
+        self._release(vp, point)
+        after = vp.edit_topology().vertex_positions
+        # Local X is the object's own: ten centimetres along it
+        # in local space, whatever the object rotation says.
+        for vertex in (0, 5):
+            self.assertAlmostEqual(after[vertex][0],
+                                   before[vertex][0] + 10.0, places=6)
+            self.assertAlmostEqual(after[vertex][1], before[vertex][1],
+                                   places=6)
+        self.assertEqual(len(window._undo_stack), 1)
+        window.close()
+
+    def test_snap_normals_and_shading_actions(self):
+        window = self._window()
+        vp = self._enter(window, "face", {2})
+        window._precision_actions["flip"].trigger()
+        self._pump(3)
+        self.assertEqual(_m3_face_values(self._mesh(window), 2,
+                                         "normals", 3),
+                         [[0.0, 0.0, -1.0]] * 3)
+        window._precision_actions["recalculate"].trigger()
+        self._pump(3)
+        self.assertEqual(_m3_face_values(self._mesh(window), 2,
+                                         "normals", 3),
+                         [[0.0, 0.0, 1.0]] * 3)
+        vp.set_edit_selection(set(range(12)))
+        window._precision_actions["shade_smooth"].trigger()
+        self._pump(3)
+        topology = vp.edit_topology()
+        self.assertEqual(
+            len({tuple(self._mesh(window)["normals"][r * 3:r * 3 + 3])
+                 for r in topology.vertex_render_indices[0]}), 1)
+        window._precision_actions["shade_flat"].trigger()
+        self._pump(3)
+        self.assertEqual(_m3_face_values(self._mesh(window), 2,
+                                         "normals", 3),
+                         [[0.0, 0.0, 1.0]] * 3)
+        self.assertEqual(len(window._undo_stack), 4)
+        window._set_element_mode("vertex")
+        vp.set_edit_selection({0})
+        window._precision_actions["snap_face"].trigger()
+        self._pump(3)
+        self.assertEqual(len(window._undo_stack), 5)
+        self.assertNotIn((-50.0, -40.0, -30.0),
+                         vp.edit_topology().vertex_positions)
+        window.undo()
+        self.assertIn((-50.0, -40.0, -30.0),
+                      vp.edit_topology().vertex_positions)
+        window.close()
+
+    def test_prop_workflow_save_reload_export(self):
+        # The M4 done line in the window: a controlled loop,
+        # bevelled standing corners, a two-click knife across the
+        # top, a proportional lift, then save, reload, export.
+        window = self._window()
+        vp = self._enter(window, "edge", {10})
+        window._build_amount_spin.setValue(0.0)
+        window._precision_actions["loop_cut"].trigger()
+        topology = vp.edit_topology()
+        vp.set_edit_selection({
+            i for i, e in enumerate(topology.edges)
+            if topology.vertex_positions[e[0]][:2]
+            == topology.vertex_positions[e[1]][:2]
+            and abs(topology.vertex_positions[e[0]][0]) == 50.0
+            and abs(topology.vertex_positions[e[0]][1]) == 40.0})
+        window._build_amount_spin.setValue(6.0)
+        window._precision_actions["bevel"].trigger()
+        self._pump(3)
+        topology = vp.edit_topology()
+        window._set_element_mode("face")
+        vp.set_edit_selection({
+            i for i, f in enumerate(topology.faces)
+            if all(abs(topology.vertex_positions[v][2] - 30.0) < 1e-6
+                   for v in f)})
+        window._precision_actions["knife"].trigger()
+        self._knife_clicks(window, (-30.0, 0.0, 30.0),
+                           (30.0, 0.0, 30.0))
+        self.assertEqual(vp.edit_topology().face_count, 74)
+        window._set_element_mode("vertex")
+        topology = vp.edit_topology()
+        top = next(i for i, p in enumerate(topology.vertex_positions)
+                   if abs(p[2] - 30.0) < 1e-6 and abs(p[0]) < 1.0)
+        vp.set_edit_selection({top})
+        before = list(topology.vertex_positions)
+        window._build_amount_spin.setValue(90.0)
+        window._proportional_action.trigger()
+        point = self._press_handle(window, "move", "z")
+        vp._apply_edit_drag("move", "z", 12.0)
+        self._release(vp, point)
+        after = vp.edit_topology().vertex_positions
+        self.assertAlmostEqual(after[top][2], before[top][2] + 12.0)
+        self.assertGreater(
+            len([i for i in range(len(before))
+                 if after[i] != before[i]]), 1)
+        self.assertEqual(set(_m3_edge_uses(self._mesh(window)).values()),
+                         {2})
+        self.assertEqual(len(window._undo_stack), 4)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "scene.json")
+            scene_mod.save_scene(window.scene, path)
+            loaded = scene_mod.load_scene(path)["objects"][0]
+            self.assertEqual(loaded["mesh_data"], self._mesh(window))
+            self.assertEqual(meshio_obj.plan_export(
+                [loaded])[1]["triangles"], 74)
+            self.assertEqual(meshio_obj.export_obj(
+                [loaded], os.path.join(tmp, "crate.obj"),
+                scale=1.0)["objects"], 1)
+            self.assertEqual(meshio_glb.export_glb(
+                [loaded], os.path.join(tmp, "crate.glb"),
+                scale=1.0)["objects"], 1)
+        window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

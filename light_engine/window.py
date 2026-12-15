@@ -1470,6 +1470,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._viewport.gizmo_drag_finished.connect(self._refresh_counts)
         self._viewport.edit_selection_changed.connect(
             self._sync_edit_controls)
+        self._viewport.knife_status.connect(
+            self.statusBar().showMessage)
+        self._viewport.knife_finished.connect(self._on_knife_finished)
         # Gizmo toolbar (T12): mode buttons above the viewport + W/E/R
         # shortcuts (Blender convention). The shortcuts live on the
         # centre pane with WidgetWithChildrenShortcut, so they fire
@@ -1665,10 +1668,12 @@ class MainWindow(QtWidgets.QMainWindow):
         row = QtWidgets.QHBoxLayout(self._build_row)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
-        amount_tip = ("How far Extrude, Inset, and Duplicate go, "
-                      "in centimeters. Drag the slider, or type "
-                      "any amount in the box. Changing it changes "
-                      "nothing until a tool runs.")
+        amount_tip = ("How far the mesh tools go, in centimeters: "
+                      "Extrude, Inset, and Duplicate distance, bevel "
+                      "width, a loop cut from the edge middle, and "
+                      "the proportional radius. Drag the slider, or "
+                      "type any amount in the box. Changing it "
+                      "changes nothing until a tool runs.")
         amount_label = QtWidgets.QLabel("Amount")
         amount_label.setToolTip(amount_tip)
         row.addWidget(amount_label)
@@ -1757,6 +1762,125 @@ class MainWindow(QtWidgets.QMainWindow):
         build_btn.setMenu(self._build_tools_menu)
         self._build_buttons["build"] = build_btn
         row.addWidget(build_btn)
+
+        # M4 precision, in this row and nowhere else: one menu
+        # button, so the viewport keeps its height and the row
+        # stays one row. The slider gives up the width, not the
+        # centre pane. Tools that run at once, the knife that
+        # waits for two clicks, and the session choices a gizmo
+        # drag reads all live here, grouped the way they are used.
+        self._precision_actions = {}
+        self._precision_menu = QtWidgets.QMenu(self)
+        self._precision_menu.setToolTipsVisible(True)
+
+        def precision_action(name, label, tip, menu=None):
+            action = QtGui.QAction(label, self)
+            action.setToolTip(tip)
+            action.setData(name)
+            action.triggered.connect(
+                lambda _checked=False, n=name:
+                self._start_knife() if n == "knife"
+                else self._apply_mesh_tool(n))
+            self._precision_actions[name] = action
+            (menu or self._precision_menu).addAction(action)
+            return action
+
+        precision_action(
+            "loop_cut", "Loop cut",
+            "Cut a loop all the way around the shape, square to "
+            "the one selected edge. The Amount is centimetres "
+            "from the edge middle, so zero cuts the middle.")
+        precision_action(
+            "knife", "Knife",
+            "Cut the selected faces along a straight line. Click "
+            "two points on them in the viewport. Escape stops.")
+        precision_action(
+            "bevel", "Bevel",
+            "Chamfer the selected edges. The Amount is the bevel "
+            "width in centimetres, measured into each face "
+            "beside the edge.")
+        self._precision_menu.addSeparator()
+        self._proportional_action = QtGui.QAction(
+            "Proportional editing", self)
+        self._proportional_action.setCheckable(True)
+        self._proportional_action.setToolTip(
+            "A gizmo drag also moves nearby vertices, less the "
+            "farther away they are. The Amount is the radius in "
+            "centimetres.")
+        self._proportional_action.triggered.connect(
+            self._on_proportional_toggled)
+        self._precision_menu.addAction(self._proportional_action)
+        self._pivot_actions = {}
+        self._orientation_actions = {}
+        self._precision_menus = {}
+        for key, label, choices, store, slot in (
+                ("pivot", "Pivot",
+                 (("selection", "Selection centre",
+                   "Turn and scale around the middle of the "
+                   "selected vertices."),
+                  ("bounds", "Bounds centre",
+                   "Turn and scale around the middle of the box "
+                   "around the selection."),
+                  ("origin", "Object origin",
+                   "Turn and scale around the point the object "
+                   "was built on.")),
+                 self._pivot_actions, self._set_edit_pivot),
+                ("orientation", "Axes",
+                 (("world", "World",
+                   "The edit gizmo uses the scene axes."),
+                  ("local", "Local",
+                   "The edit gizmo uses the object axes, turned "
+                   "with the object.")),
+                 self._orientation_actions,
+                 self._set_edit_orientation)):
+            menu = self._precision_menu.addMenu(label)
+            menu.setToolTipsVisible(True)
+            self._precision_menus[key] = menu
+            group = QtGui.QActionGroup(self)
+            group.setExclusive(True)
+            for name, text, tip in choices:
+                action = QtGui.QAction(text, self)
+                action.setCheckable(True)
+                action.setToolTip(tip)
+                action.setData(name)
+                action.setChecked(name in ("selection", "world"))
+                action.triggered.connect(
+                    lambda _checked=False, n=name, f=slot: f(n))
+                group.addAction(action)
+                store[name] = action
+                menu.addAction(action)
+        snap_menu = self._precision_menu.addMenu("Snap selection")
+        snap_menu.setToolTipsVisible(True)
+        self._precision_menus["snap"] = snap_menu
+        for target in ("vertex", "edge", "face"):
+            precision_action(
+                f"snap_{target}", f"To nearest {target}",
+                f"Move the whole selection so its centre lands on "
+                f"the nearest {target} it does not touch. Its "
+                f"shape does not change.", snap_menu)
+        self._precision_menu.addSeparator()
+        precision_action(
+            "recalculate", "Recalculate normals",
+            "Make every connected surface face one way, outward "
+            "when the shape is closed.")
+        precision_action(
+            "flip", "Flip faces",
+            "Turn the selected faces the other way round.")
+        precision_action(
+            "shade_smooth", "Shade smooth",
+            "Shade the selected faces smooth across their "
+            "vertices, keeping their texture seams.")
+        precision_action(
+            "shade_flat", "Shade flat",
+            "Shade each selected face flat, with a normal of "
+            "its own.")
+        self._precision_button = QtWidgets.QPushButton("Precision")
+        self._precision_button.setToolTip(
+            "Loop cut, Knife, Bevel, proportional editing, pivot "
+            "and axes, snapping, normals, and smooth or flat "
+            "shading.")
+        self._precision_button.setMenu(self._precision_menu)
+        row.addWidget(self._precision_button)
         # Join picks from the scene as it is when the menu opens,
         # so the menu is filled on the way up, never kept in step
         # behind the user's back.
@@ -2826,6 +2950,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 noun = "vertices" if mode == "vertex" else noun + "s"
             self._edit_status.setText(f"{count} {noun} selected")
         self._delete_elements_btn.setEnabled(bool(count))
+        if hasattr(self, "_pivot_actions"):
+            for name, action in self._pivot_actions.items():
+                action.setChecked(name == self._viewport.edit_pivot)
+            for name, action in self._orientation_actions.items():
+                action.setChecked(
+                    name == self._viewport.edit_orientation)
+            self._proportional_action.setChecked(
+                self._viewport.proportional_enabled)
 
     def _set_work_mode(self, mode):
         if mode == "edit":
@@ -2968,6 +3100,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_amount_spin.blockSignals(True)
         self._build_amount_spin.setValue(value / 10.0)
         self._build_amount_spin.blockSignals(False)
+        self._viewport.set_proportional(
+            self._viewport.proportional_enabled, value / 10.0)
 
     def _on_build_amount_spin(self, value):
         # A typed amount past the slider's reach stands as typed;
@@ -2977,6 +3111,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_amount_slider.blockSignals(True)
         self._build_amount_slider.setValue(int(round(reached * 10)))
         self._build_amount_slider.blockSignals(False)
+        self._viewport.set_proportional(
+            self._viewport.proportional_enabled, float(value))
 
     @staticmethod
     def _checked_build_mesh(mesh):
@@ -3028,7 +3164,8 @@ class MainWindow(QtWidgets.QMainWindow):
         obj = self._build_target()
         if obj is None:
             return False
-        if name not in self._build_actions:
+        if name not in self._build_actions \
+                and name not in self._precision_actions:
             self.statusBar().showMessage(f"Unknown mesh tool: {name}")
             return False
         mode = self._viewport.edit_element_mode
@@ -3060,6 +3197,33 @@ class MainWindow(QtWidgets.QMainWindow):
             elif name == "create_face":
                 result, result_mode, result_selection = \
                     meshedit_mod.create_face(mesh, mode, selection)
+            elif name == "loop_cut":
+                result, result_mode, result_selection = \
+                    meshedit_mod.loop_cut(mesh, mode, selection, amount)
+            elif name == "knife":
+                start, end, view = self._knife_points
+                result, result_mode, result_selection = \
+                    meshedit_mod.knife_cut(
+                        mesh, mode, selection, start, end, view)
+            elif name == "bevel":
+                result, result_mode, result_selection = \
+                    meshedit_mod.bevel_edges(
+                        mesh, mode, selection, amount)
+            elif name.startswith("snap_"):
+                result, result_mode, result_selection = \
+                    meshedit_mod.snap_selection(
+                        mesh, mode, selection, name[5:])
+            elif name == "recalculate":
+                result, result_mode, result_selection = \
+                    meshedit_mod.recalculate_normals(mesh)
+            elif name == "flip":
+                result, result_mode, result_selection = \
+                    meshedit_mod.flip_faces(mesh, mode, selection)
+            elif name in ("shade_smooth", "shade_flat"):
+                result, result_mode, result_selection = \
+                    meshedit_mod.shade_faces(
+                        mesh, mode, selection,
+                        smooth=name == "shade_smooth")
             else:  # separate
                 result, separated = meshedit_mod.separate_geometry(
                     mesh, mode, selection)
@@ -3110,8 +3274,79 @@ class MainWindow(QtWidgets.QMainWindow):
             "create_face": "Face made",
             "separate": f"Separated into {part['name']}"
                         if part is not None else "Separated",
+            "loop_cut": "Loop cut. The new loop is selected",
+            "knife": "Knife cut. The cut edges are selected",
+            "bevel": f"Bevelled {amount:.1f} cm",
+            "snap_vertex": "Snapped to the nearest vertex",
+            "snap_edge": "Snapped to the nearest edge",
+            "snap_face": "Snapped to the nearest face",
+            "recalculate": "Normals recalculated",
+            "flip": "Selected faces flipped",
+            "shade_smooth": "Selected faces shade smooth",
+            "shade_flat": "Selected faces shade flat",
         }[name])
         return True
+
+    # -- mesh precision session (M4) ---------------------------------
+    def _set_edit_pivot(self, pivot):
+        self._viewport.set_edit_pivot(pivot)
+        self._sync_edit_controls()
+        self.statusBar().showMessage(
+            f"Pivot: {self._pivot_actions[pivot].text().lower()}")
+
+    def _set_edit_orientation(self, orientation):
+        self._viewport.set_edit_orientation(orientation)
+        self._sync_edit_controls()
+        self.statusBar().showMessage(
+            "Edit axes: " + ("the object axes, turned with it"
+                             if orientation == "local"
+                             else "the scene axes"))
+
+    def _on_proportional_toggled(self, checked=False):
+        # Session state only, like the Amount itself: no scene
+        # change and no undo step until a drag actually moves
+        # geometry, and that drag is one step however much of the
+        # shape its falloff carried.
+        amount = self._build_amount_cm()
+        self._viewport.set_proportional(checked, amount)
+        self._sync_edit_controls()
+        if not checked:
+            self.statusBar().showMessage("Proportional editing off")
+        elif amount > 0.0:
+            self.statusBar().showMessage(
+                f"Proportional editing on. A gizmo drag carries "
+                f"vertices within {amount:.1f} cm, less the "
+                f"farther away they are")
+        else:
+            self.statusBar().showMessage(
+                "Proportional editing on. Set the Amount above "
+                "zero for the radius in centimetres")
+
+    def _start_knife(self):
+        """Arm the two-click knife, or say what it needs."""
+        obj = self._build_target()
+        if obj is None:
+            return False
+        topology = self._viewport.edit_topology()
+        faces = meshedit_mod.selected_face_indices(
+            topology, self._viewport.edit_element_mode,
+            self._viewport.edit_selection)
+        if not faces:
+            self.statusBar().showMessage(
+                "Select the faces to cut first, then click two "
+                "points on them with the knife.")
+            return False
+        if not self._viewport.start_knife():
+            return False
+        self._viewport.setFocus()
+        self.statusBar().showMessage(
+            "Knife: click the first point on the selected faces. "
+            "Escape stops.")
+        return True
+
+    def _on_knife_finished(self, start, end, view):
+        self._knife_points = (start, end, view)
+        self._apply_mesh_tool("knife")
 
     def _refresh_join_menu(self):
         """Fill the Join menu from the scene as it is right now.
