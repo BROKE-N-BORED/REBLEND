@@ -45,7 +45,8 @@ run "A2 headless" \
   test_light_engine.MaterialLayoutsTests \
   test_light_engine.MaterialWearTests \
   test_light_engine.UpdaterTests test_light_engine.PackTests \
-  test_light_engine.MeshEditTests test_light_engine.ShadingModeTests
+  test_light_engine.MeshEditTests test_light_engine.ShadingModeTests \
+  test_light_engine.MeshConstructionTests
 run "B2 headless" \
   test_light_engine.ObjImportTests test_light_engine.GlbImportTests \
   test_light_engine.ObjExportTests test_light_engine.GlbExportTests \
@@ -138,6 +139,16 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
     test_light_engine.QtShadingModeTests.test_edit_overlay_and_picking_in_every_mode \
     test_light_engine.QtShadingModeTests.test_exports_and_still_stay_full_shaded \
     test_light_engine.QtShadingModeTests.test_particles_emitters_hidden_and_empty_meshes
+  run "C34a QtMeshConstruction first 4" \
+    test_light_engine.QtMeshConstructionTests.test_build_row_edit_only_amount_controls_no_scene_change \
+    test_light_engine.QtMeshConstructionTests.test_extrude_inset_buttons_actions_undo_redo \
+    test_light_engine.QtMeshConstructionTests.test_invalid_tools_plain_words_no_undo_or_modified \
+    test_light_engine.QtMeshConstructionTests.test_merge_subdivide_duplicate_one_undo_each
+  run "C34b QtMeshConstruction remaining 4" \
+    test_light_engine.QtMeshConstructionTests.test_make_face_closes_hole_save_reload \
+    test_light_engine.QtMeshConstructionTests.test_separate_identity_material_transform_undo_redo \
+    test_light_engine.QtMeshConstructionTests.test_join_transformed_object_where_it_stands \
+    test_light_engine.QtMeshConstructionTests.test_join_refusals_material_emitter_animation
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

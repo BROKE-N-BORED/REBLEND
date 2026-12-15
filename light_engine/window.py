@@ -6,6 +6,7 @@ the soft budget, and nothing is ever blocked for size.
 """
 from __future__ import annotations
 
+import math
 import os
 import threading
 from datetime import datetime
@@ -14,6 +15,7 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import animation as anim_mod
+from . import meshedit as meshedit_mod
 from . import meshfile as meshfile_mod
 from . import meshio as meshio_mod
 from . import meshio_glb as meshio_glb_mod
@@ -23,7 +25,8 @@ from . import style as style_mod
 from . import updater as updater_mod
 from .pack_api import PackManager
 from . import video as video_mod
-from .geometry import tessellate, tessellate_indexed
+from .geometry import (apply_matrix, compose_matrix, mat_inverse,
+                       mat_mul, tessellate, tessellate_indexed)
 from .inspector_data import FIELD_HELP, _physics_enabled
 from .inspector_data import layout_rows_for, param_knobs_for
 from .inspector_data import wear_rows_for
@@ -87,6 +90,20 @@ WHEEL_COLOR_CHIPS = (
 # room for window decorations and the taskbar.
 DEFAULT_WINDOW_WIDTH = 1280
 DEFAULT_WINDOW_HEIGHT = 700
+
+# The Build tools' Amount (M3), in cm. The tools themselves take
+# any amount their geometry allows; these numbers are only what
+# the two controls can show. The slider covers the sizes a hand
+# drags through, two metres each way in tenths of a centimetre,
+# so a drag stays controllable. The spin beside it is the real
+# entry: Qt needs finite ends on a spin box, so it gets ten
+# kilometres each way, far past the transform spins' one
+# kilometre. Typing past the slider's end leaves the slider
+# sitting at that end and keeps the typed amount; dragging the
+# slider again picks a slider amount.
+BUILD_AMOUNT_DEFAULT_CM = 10.0
+BUILD_AMOUNT_SLIDER_CM = 200.0
+BUILD_AMOUNT_SPIN_CM = 1000000.0
 
 # UI7 (U16, entry 008): the video export's one-shot completion
 # moment — how long the done state shows in the status bar. 200 ms
@@ -1570,6 +1587,7 @@ class MainWindow(QtWidgets.QMainWindow):
         edit_layout.addWidget(self._edit_status, 1)
         self._edit_row.hide()
         layout.addWidget(self._edit_row)
+        layout.addWidget(self._build_build_row())
         layout.addWidget(self._viewport, 1)
         cam_row = QtWidgets.QHBoxLayout()
         frame_btn = QtWidgets.QPushButton("Frame")
@@ -1623,6 +1641,139 @@ class MainWindow(QtWidgets.QMainWindow):
         info_row.addWidget(self._budget_label)
         layout.addLayout(info_row)
         return pane
+
+    def _build_build_row(self):
+        """The mesh construction row (M3), under the edit row and
+        over the viewport it works on. Edit mode only, hidden the
+        rest of the time, so Object mode looks exactly as before.
+
+        Extrude and Inset stand out as buttons because they are
+        the tools a shape is mostly built with; every tool, those
+        two included, is also in the Build menu, and Join is its
+        own menu because it needs an object picked. Eight buttons
+        beside the Amount would push the centre pane's minimum
+        past the edit row's, and the window's minimum with it:
+        this row stays narrower than the edit row above it, so
+        entering Edit mode asks for no more width than M1 did.
+        No tool gets a letter shortcut: E already means Rotate
+        in this pane, and a second meaning for one key is a trap.
+        The buttons stay clickable with nothing selected, so a
+        click says in plain words what the tool needs instead of
+        sitting greyed out with no reason given.
+        """
+        self._build_row = QtWidgets.QWidget()
+        row = QtWidgets.QHBoxLayout(self._build_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        amount_tip = ("How far Extrude, Inset, and Duplicate go, "
+                      "in centimeters. Drag the slider, or type "
+                      "any amount in the box. Changing it changes "
+                      "nothing until a tool runs.")
+        amount_label = QtWidgets.QLabel("Amount")
+        amount_label.setToolTip(amount_tip)
+        row.addWidget(amount_label)
+        # Tenths of a centimetre, so the slider and the one-decimal
+        # spin always say the same amount inside the slider's reach.
+        self._build_amount_slider = QtWidgets.QSlider(
+            QtCore.Qt.Horizontal)
+        reach = int(BUILD_AMOUNT_SLIDER_CM * 10)
+        self._build_amount_slider.setRange(-reach, reach)
+        self._build_amount_slider.setSingleStep(10)
+        self._build_amount_slider.setPageStep(100)
+        self._build_amount_slider.setMinimumWidth(80)
+        self._build_amount_slider.setValue(
+            int(BUILD_AMOUNT_DEFAULT_CM * 10))
+        self._build_amount_slider.setToolTip(amount_tip)
+        row.addWidget(self._build_amount_slider, 1)
+        self._build_amount_spin = QtWidgets.QDoubleSpinBox()
+        self._build_amount_spin.setRange(-BUILD_AMOUNT_SPIN_CM,
+                                         BUILD_AMOUNT_SPIN_CM)
+        self._build_amount_spin.setDecimals(1)
+        self._build_amount_spin.setSingleStep(1.0)
+        self._build_amount_spin.setSuffix(" cm")
+        self._build_amount_spin.setValue(BUILD_AMOUNT_DEFAULT_CM)
+        self._build_amount_spin.setToolTip(amount_tip)
+        amount_label.setBuddy(self._build_amount_spin)
+        row.addWidget(self._build_amount_spin)
+        self._build_amount_controls = {
+            "label": amount_label,
+            "slider": self._build_amount_slider,
+            "spin": self._build_amount_spin,
+        }
+        self._build_amount_slider.valueChanged.connect(
+            self._on_build_amount_slider)
+        self._build_amount_spin.valueChanged.connect(
+            self._on_build_amount_spin)
+
+        self._build_actions = {}
+        self._build_tools_menu = QtWidgets.QMenu(self)
+        self._build_tools_menu.setToolTipsVisible(True)
+        for name, label, tip in (
+                ("extrude", "Extrude",
+                 "Pull the selected faces out by the Amount. "
+                 "A negative Amount pushes them in."),
+                ("inset", "Inset",
+                 "Shrink the selected faces in by the Amount, "
+                 "with a new border around them. The Amount must "
+                 "be above zero."),
+                ("merge", "Merge",
+                 "Weld the selected vertices into one vertex at "
+                 "their middle."),
+                ("subdivide", "Subdivide",
+                 "Split each selected face into smaller faces."),
+                ("duplicate", "Duplicate",
+                 "Copy the selected faces inside this object. "
+                 "The copy moves by the Amount along X, so it "
+                 "stands clear of the original and the gizmo "
+                 "can move it."),
+                ("separate", "Separate",
+                 "Move the selected faces into a new object. "
+                 "This object keeps the rest."),
+                ("create_face", "Make face",
+                 "Make a face from the selected vertices or "
+                 "edges. If the selection cannot make one, "
+                 "nothing changes.")):
+            action = QtGui.QAction(label, self)
+            action.setToolTip(tip)
+            action.setData(name)
+            action.triggered.connect(
+                lambda _checked=False, n=name: self._apply_mesh_tool(n))
+            self._build_actions[name] = action
+            self._build_tools_menu.addAction(action)
+
+        self._build_buttons = {}
+        for name in ("extrude", "inset"):
+            action = self._build_actions[name]
+            btn = QtWidgets.QPushButton(action.text())
+            btn.setToolTip(action.toolTip())
+            btn.clicked.connect(
+                lambda _checked=False, n=name: self._apply_mesh_tool(n))
+            self._build_buttons[name] = btn
+            row.addWidget(btn)
+        build_btn = QtWidgets.QPushButton("Build")
+        build_btn.setToolTip(
+            "Every mesh tool: Extrude, Inset, Merge, Subdivide, "
+            "Duplicate, Separate, and Make face.")
+        build_btn.setMenu(self._build_tools_menu)
+        self._build_buttons["build"] = build_btn
+        row.addWidget(build_btn)
+        # Join picks from the scene as it is when the menu opens,
+        # so the menu is filled on the way up, never kept in step
+        # behind the user's back.
+        self._join_menu = QtWidgets.QMenu(self)
+        self._join_menu.setToolTipsVisible(True)
+        self._join_actions = {}
+        self._join_menu.aboutToShow.connect(self._refresh_join_menu)
+        join_btn = QtWidgets.QPushButton("Join")
+        join_btn.setToolTip(
+            "Join another object into this one, where it stands. "
+            "Both objects need the same material and no "
+            "animation keys.")
+        join_btn.setMenu(self._join_menu)
+        self._build_buttons["join"] = join_btn
+        row.addWidget(join_btn)
+        self._build_row.hide()
+        return self._build_row
 
     @staticmethod
     def _help(key):
@@ -2659,6 +2810,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._mode_buttons["object"].setChecked(not editing)
         self._mode_buttons["edit"].setChecked(editing)
         self._edit_row.setVisible(editing)
+        self._build_row.setVisible(editing)
         mode = self._viewport.edit_element_mode
         for name, button in self._element_buttons.items():
             button.setChecked(name == mode)
@@ -2800,6 +2952,433 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_counts()
         self._sync_edit_controls()
         self.statusBar().showMessage("Selected elements deleted")
+        return True
+
+    # -- mesh construction tools (M3) --------------------------------
+    def _build_amount_cm(self):
+        """The Amount, in cm. The spin is the truth: the slider
+        only reaches the sizes a hand drags through."""
+        return float(self._build_amount_spin.value())
+
+    def _on_build_amount_slider(self, value):
+        # Session state only: no scene change, no undo step, no
+        # unsaved mark until a tool actually runs. Signals are
+        # blocked across the pair so the two controls cannot
+        # chase each other.
+        self._build_amount_spin.blockSignals(True)
+        self._build_amount_spin.setValue(value / 10.0)
+        self._build_amount_spin.blockSignals(False)
+
+    def _on_build_amount_spin(self, value):
+        # A typed amount past the slider's reach stands as typed;
+        # the slider just sits at its end.
+        reached = max(-BUILD_AMOUNT_SLIDER_CM,
+                      min(BUILD_AMOUNT_SLIDER_CM, float(value)))
+        self._build_amount_slider.blockSignals(True)
+        self._build_amount_slider.setValue(int(round(reached * 10)))
+        self._build_amount_slider.blockSignals(False)
+
+    @staticmethod
+    def _checked_build_mesh(mesh):
+        """One tool result as stored scene mesh data, or ValueError.
+
+        The same validation a mesh file and an edited mesh go
+        through, run before undo is snapshotted, so a result that
+        cannot be stored never becomes an undo step. Only the four
+        stored arrays come back, never the counts and bounds the
+        validator works out.
+        """
+        try:
+            raw = {key: list(mesh[key]) for key in
+                   ("positions", "normals", "uvs", "indices")}
+        except (KeyError, TypeError):
+            raise ValueError(
+                "the tool did not return a whole mesh") from None
+        checked = meshfile_mod.validate_mesh(raw)
+        return {key: list(checked[key]) for key in raw}
+
+    def _build_target(self):
+        """The object being edited, or None with the reason shown."""
+        if not self._viewport.edit_mode:
+            self.statusBar().showMessage("Enter Edit mode first")
+            return None
+        obj = find_object(self.scene, self._viewport.edit_object_id)
+        if obj is None or not isinstance(obj.get("mesh_data"), dict):
+            self.statusBar().showMessage("This mesh cannot be edited")
+            return None
+        return obj
+
+    def _finish_build_tool(self, message):
+        self._refresh_outliner()
+        self._refresh_inspector()
+        self._refresh_counts()
+        self._sync_edit_controls()
+        self.statusBar().showMessage(message)
+
+    def _apply_mesh_tool(self, name):
+        """Run one Build tool on the edited object. True when it ran.
+
+        The tool works on a copy of the mesh first. An invalid
+        selection, an amount the geometry cannot take, or a result
+        that cannot be stored says so in plain words and leaves
+        the scene, the undo stack, and the unsaved mark exactly as
+        they were. Only a finished tool snapshots undo, so every
+        tool is one undo step, Separate's new object included.
+        """
+        obj = self._build_target()
+        if obj is None:
+            return False
+        if name not in self._build_actions:
+            self.statusBar().showMessage(f"Unknown mesh tool: {name}")
+            return False
+        mode = self._viewport.edit_element_mode
+        selection = self._viewport.edit_selection
+        amount = self._build_amount_cm()
+        mesh = scene_copy(obj["mesh_data"])
+        part = None
+        try:
+            if name == "extrude":
+                result, result_mode, result_selection = \
+                    meshedit_mod.extrude_faces(
+                        mesh, mode, selection, amount)
+            elif name == "inset":
+                result, result_mode, result_selection = \
+                    meshedit_mod.inset_faces(
+                        mesh, mode, selection, amount)
+            elif name == "merge":
+                result, result_mode, result_selection = \
+                    meshedit_mod.merge_vertices(mesh, mode, selection)
+            elif name == "subdivide":
+                result, result_mode, result_selection = \
+                    meshedit_mod.subdivide_faces(mesh, mode, selection)
+            elif name == "duplicate":
+                # Clear of the original along X, never hidden inside
+                # it: the copy comes back selected for the gizmo.
+                result, result_mode, result_selection = \
+                    meshedit_mod.duplicate_geometry(
+                        mesh, mode, selection, (amount, 0.0, 0.0))
+            elif name == "create_face":
+                result, result_mode, result_selection = \
+                    meshedit_mod.create_face(mesh, mode, selection)
+            else:  # separate
+                result, separated = meshedit_mod.separate_geometry(
+                    mesh, mode, selection)
+                result_mode, result_selection = mode, set()
+            result = self._checked_build_mesh(result)
+            if result_mode not in meshedit_mod.ELEMENT_MODES:
+                raise ValueError(
+                    f"the tool returned an unknown selection "
+                    f"mode: {result_mode!r}")
+            if name == "separate":
+                # The part is this object with new geometry: same
+                # transform, material, and flags, so it stands
+                # exactly where the faces were. A new id is also
+                # what keeps the original's animation keys off it,
+                # because keys are stored by object id. The mesh
+                # file goes: the stored mesh is the part, and the
+                # file still holds the whole imported object.
+                part = scene_copy(obj)
+                part["id"] = new_object("mesh")["id"]
+                part["name"] = f"{obj['name']} part"
+                part["shape"] = "mesh"
+                part["mesh_data"] = self._checked_build_mesh(separated)
+                part["mesh_revision"] = 0
+                part.pop("mesh_file", None)
+        except meshedit_mod.MeshEditError as exc:
+            self.statusBar().showMessage(
+                str(exc) or "That selection cannot do that. "
+                            "Nothing changed.")
+            return False
+        except ValueError as exc:
+            self.statusBar().showMessage(
+                f"That tool could not finish: {exc}. Nothing changed.")
+            return False
+        self._push_undo()
+        if part is not None:
+            self.scene["objects"].append(part)
+        # The original stays the edited, selected object, Separate
+        # included: its remaining mesh, with nothing selected.
+        self._viewport.replace_edit_mesh(
+            result, result_mode, result_selection)
+        self._finish_build_tool({
+            "extrude": f"Extruded {amount:.1f} cm",
+            "inset": f"Inset {amount:.1f} cm",
+            "merge": "Selected vertices merged",
+            "subdivide": "Selected faces subdivided",
+            "duplicate": f"Copy made {amount:.1f} cm along X. "
+                         "The gizmo can move it",
+            "create_face": "Face made",
+            "separate": f"Separated into {part['name']}"
+                        if part is not None else "Separated",
+        }[name])
+        return True
+
+    def _refresh_join_menu(self):
+        """Fill the Join menu from the scene as it is right now.
+
+        Every other object is listed, emitters included: picking
+        one that cannot join says why in plain words, which a
+        greyed-out name never does.
+        """
+        self._join_menu.clear()
+        self._join_actions = {}
+        edit_id = self._viewport.edit_object_id
+        if edit_id is None:
+            action = QtGui.QAction("Enter Edit mode first", self)
+            action.setEnabled(False)
+            self._join_menu.addAction(action)
+            return
+        others = [o for o in self.scene["objects"]
+                  if o["id"] != edit_id]
+        if not others:
+            action = QtGui.QAction("No other object to join", self)
+            action.setEnabled(False)
+            self._join_menu.addAction(action)
+            return
+        for obj in others:
+            name = obj.get("name") or obj["id"]
+            # A bare ampersand in a menu label is a mnemonic marker
+            # and eats the letter after it, so a name carrying one
+            # is escaped for the label only.
+            label = f"{name} ({obj.get('shape', 'box')})".replace(
+                "&", "&&")
+            action = QtGui.QAction(label, self)
+            action.setToolTip(
+                f"Join {name} into this object, where it stands.")
+            action.setData(obj["id"])
+            action.triggered.connect(
+                lambda _checked=False, oid=obj["id"]:
+                self._join_mesh_object(oid))
+            self._join_actions[obj["id"]] = action
+            self._join_menu.addAction(action)
+
+    def _has_animation_keys(self, object_id):
+        tracks = self.scene.get("animation", {}).get(
+            "keys", {}).get(object_id)
+        if not isinstance(tracks, dict):
+            return bool(tracks)
+        return any(bool(keys) for keys in tracks.values())
+
+    def _read_object_mesh(self, obj):
+        """(mesh, None) for one object, or (None, plain reason).
+
+        Read-only, through the exact geometry path the object draws
+        and _ensure_editable_mesh converts through: stored mesh
+        data, the mesh file, or the primitive tessellated the way
+        its shading flag draws it. Join validates the other object
+        through here, so a refusal never converts, stores, or
+        otherwise changes it.
+        """
+        name = obj.get("name") or obj["id"]
+        try:
+            if isinstance(obj.get("mesh_data"), dict):
+                return self._checked_build_mesh(obj["mesh_data"]), None
+            if obj.get("shape") == "mesh":
+                mesh_file = obj.get("mesh_file")
+                base = self._scene_base_path()
+                path = None
+                if mesh_file:
+                    path = mesh_file if os.path.isabs(mesh_file) else (
+                        os.path.join(base, mesh_file) if base else None)
+                if path is None or not os.path.isfile(path):
+                    return None, (f"{name} has no mesh file that can "
+                                  "be found, so it cannot be joined. "
+                                  "Nothing changed.")
+                return self._checked_build_mesh(
+                    meshfile_mod.load_mesh(path)), None
+            shape = obj.get("shape", "box")
+            if obj.get("smooth_shading", default_smooth_shading(shape)):
+                mesh = tessellate_indexed(shape, obj.get("params", {}))
+            else:
+                soup = tessellate(shape, obj.get("params", {}))
+                mesh = {"positions": soup["positions"],
+                        "normals": soup["normals"], "uvs": soup["uvs"],
+                        "indices": list(
+                            range(len(soup["positions"]) // 3))}
+            return self._checked_build_mesh(mesh), None
+        except (OSError, ValueError, KeyError, TypeError,
+                ZeroDivisionError) as exc:
+            return None, (f"{name} could not be read: {exc}. "
+                          "Nothing changed.")
+
+    @staticmethod
+    def _build_object_matrix(obj):
+        """One object's model matrix, or None when it cannot be
+        worked with: a transform that is not three finite numbers
+        a group, or a zero scale, which has no inverse and flattens
+        the object to nothing."""
+        values = {}
+        for key, fallback in (("position", [0.0, 0.0, 0.0]),
+                              ("rotation", [0.0, 0.0, 0.0]),
+                              ("scale", [1.0, 1.0, 1.0])):
+            try:
+                vals = [float(v) for v in obj.get(key, fallback)]
+            except (TypeError, ValueError):
+                return None
+            if len(vals) != 3 or not all(math.isfinite(v) for v in vals):
+                return None
+            values[key] = vals
+        if any(v == 0.0 for v in values["scale"]):
+            return None
+        matrix = compose_matrix(values["position"], values["rotation"],
+                                values["scale"])
+        if not all(math.isfinite(v) for row in matrix for v in row):
+            return None
+        return matrix
+
+    @staticmethod
+    def _matrix_inverts(matrix, inverse):
+        """True when inverse really inverts matrix. mat_inverse
+        falls back to identity on a pivot too small to divide by,
+        and an identity quietly standing in for an inverse would
+        put joined geometry in the wrong place, so the product is
+        checked instead of trusted."""
+        product = mat_mul(matrix, inverse)
+        return all(math.isfinite(product[i][j])
+                   and abs(product[i][j]
+                           - (1.0 if i == j else 0.0)) <= 1e-3
+                   for i in range(4) for j in range(4))
+
+    @staticmethod
+    def _mesh_in_target_space(mesh, relative, relative_inverse):
+        """One mesh carried through a relative transform, whole.
+
+        Positions go through the matrix. Normals go through the
+        inverse-transpose and are re-normalized, the same rule the
+        exporters use, so a rotated or unevenly scaled object
+        keeps normals perpendicular to its surface; a stored
+        normal with no length stays as stored rather than gaining
+        an invented one. A reflection (a negative determinant,
+        from a mirrored scale on either object) flips every
+        triangle's winding, so each triangle is turned back or
+        the joined faces would face inward. UVs are untouched.
+        """
+        positions = []
+        for i in range(0, len(mesh["positions"]), 3):
+            positions.extend(apply_matrix(
+                relative, mesh["positions"][i:i + 3]))
+        inv = relative_inverse
+        normals = []
+        for i in range(0, len(mesh["normals"]), 3):
+            nx, ny, nz = mesh["normals"][i:i + 3]
+            turned = (inv[0][0] * nx + inv[1][0] * ny + inv[2][0] * nz,
+                      inv[0][1] * nx + inv[1][1] * ny + inv[2][1] * nz,
+                      inv[0][2] * nx + inv[1][2] * ny + inv[2][2] * nz)
+            length = math.sqrt(sum(v * v for v in turned))
+            normals.extend((nx, ny, nz) if length < 1e-12
+                           else tuple(v / length for v in turned))
+        m = relative
+        determinant = (
+            m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
+        indices = list(mesh["indices"])
+        if determinant < 0.0:
+            indices = [index for i in range(0, len(indices), 3)
+                       for index in (indices[i], indices[i + 2],
+                                     indices[i + 1])]
+        return {"positions": positions, "normals": normals,
+                "uvs": list(mesh["uvs"]), "indices": indices}
+
+    def _join_mesh_object(self, other_id):
+        """Join another object into the edited one. True when it ran.
+
+        The edited object keeps its id, name, transform, and
+        material; the other object's geometry is carried from its
+        own space into the world and back into the edited object's
+        space, so it stands exactly where it stood, and the joined
+        faces come back selected. One material lives on a whole
+        object, and animation keys move a whole object, so a
+        different material or keys on either side are refused in
+        plain words rather than silently dropped. Keys are also
+        why the stored transforms are the drawn ones here: with no
+        keys, sampling changes nothing. Everything is validated on
+        copies first, so a refusal changes no object, no undo
+        step, and no unsaved mark; a finished join is one undo.
+        """
+        obj = self._build_target()
+        if obj is None:
+            return False
+        other = find_object(self.scene, other_id) if other_id else None
+        if other is None or other["id"] == obj["id"]:
+            self.statusBar().showMessage(
+                "Pick another object to join. Nothing changed.")
+            return False
+        if obj.get("kind") == "emitter" \
+                or other.get("kind") == "emitter":
+            self.statusBar().showMessage(
+                "Emitters cannot be joined. Nothing changed.")
+            return False
+        for candidate in (obj, other):
+            if self._has_animation_keys(candidate["id"]):
+                self.statusBar().showMessage(
+                    f"{candidate.get('name') or candidate['id']} has "
+                    "animation keys, so it cannot be joined. "
+                    "Nothing changed.")
+                return False
+        if obj.get("material") != other.get("material"):
+            self.statusBar().showMessage(
+                "Join needs the same material on both objects. "
+                "Nothing changed.")
+            return False
+        mesh, reason = self._read_object_mesh(other)
+        if mesh is None:
+            self.statusBar().showMessage(reason)
+            return False
+        target_matrix = self._build_object_matrix(obj)
+        other_matrix = self._build_object_matrix(other)
+        if target_matrix is None or other_matrix is None:
+            self.statusBar().showMessage(
+                "One of the objects has a zero scale or a transform "
+                "that cannot be read, so they cannot be joined. "
+                "Nothing changed.")
+            return False
+        target_inverse = mat_inverse(target_matrix)
+        other_inverse = mat_inverse(other_matrix)
+        relative = mat_mul(target_inverse, other_matrix)
+        relative_inverse = mat_mul(other_inverse, target_matrix)
+        if not self._matrix_inverts(target_matrix, target_inverse) \
+                or not self._matrix_inverts(other_matrix, other_inverse) \
+                or not all(math.isfinite(v)
+                           for matrix in (relative, relative_inverse)
+                           for row in matrix for v in row):
+            self.statusBar().showMessage(
+                "One of the objects has a scale too extreme to join "
+                "safely. Nothing changed.")
+            return False
+        try:
+            other_local = self._checked_build_mesh(
+                self._mesh_in_target_space(mesh, relative,
+                                           relative_inverse))
+            result, result_mode, result_selection = \
+                meshedit_mod.join_meshes(
+                    scene_copy(obj["mesh_data"]), other_local)
+            result = self._checked_build_mesh(result)
+            if result_mode not in meshedit_mod.ELEMENT_MODES:
+                raise ValueError(
+                    f"the tool returned an unknown selection "
+                    f"mode: {result_mode!r}")
+        except meshedit_mod.MeshEditError as exc:
+            self.statusBar().showMessage(
+                str(exc) or "Those objects cannot be joined. "
+                            "Nothing changed.")
+            return False
+        except ValueError as exc:
+            self.statusBar().showMessage(
+                f"Join could not finish: {exc}. Nothing changed.")
+            return False
+        self._push_undo()
+        self.scene["objects"] = [o for o in self.scene["objects"]
+                                 if o["id"] != other["id"]]
+        # No keys were allowed, but an empty tracks entry can still
+        # be sitting there; it goes with the object.
+        self.scene.get("animation", {}).get("keys", {}).pop(
+            other["id"], None)
+        self._viewport.replace_edit_mesh(
+            result, result_mode, result_selection)
+        self._finish_build_tool(
+            f"Joined {other.get('name') or other['id']} into "
+            f"{obj['name']}")
         return True
 
     # -- wheel (R2): open, close, dispatch ----------------------------

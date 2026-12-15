@@ -14017,17 +14017,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-m3", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-m4", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-m3-RELEASE.zip",
+            "name": "REBLEND-v0.2-m4-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-m3-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-m4-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14041,7 +14041,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-m3", with_sha=True):
+    def _release(self, tag="v0.2-m4", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14069,13 +14069,13 @@ class UpdaterTests(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as archive:
             archive.writestr("main.py", replace_main)
             archive.writestr("light_engine/__init__.py",
-                             "__version__ = \"0.2-shd\"\n")
+                             "__version__ = \"0.2-m4\"\n")
             archive.writestr("newfile.txt", "new\n")
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-m3"):
+    def _stage(self, tmp, app=None, tag="v0.2-m4"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14099,27 +14099,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-shd, so the updater
+        # Pinned: this tree ships as v0.2-m3, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-shd")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-m3")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-shd")
+        payload = _release_payload(tag="v0.2-m3")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-shd")
+        self.assertEqual(result["latest"], "v0.2-m3")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-m3")).encode()}))
+                    _release_payload(tag="v0.2-m4")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-m3")
+        self.assertEqual(result["latest"], "v0.2-m4")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14188,10 +14188,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-m3", "assets": [
+        payload = {"tag_name": "v0.2-m4", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-m3-RELEASE.zip",
+            {"name": "REBLEND-v0.2-m4-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14270,7 +14270,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-m3")
+            self.assertEqual(pending["tag"], "v0.2-m4")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14280,7 +14280,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-m3",
+            release = {"tag": "v0.2-m4",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14302,7 +14302,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-m3",
+            release = {"tag": "v0.2-m4",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14318,7 +14318,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-m3",
+            release = {"tag": "v0.2-m4",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14336,7 +14336,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-m3",
+            release = {"tag": "v0.2-m4",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14356,12 +14356,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-m3")
+            self.assertEqual(result["tag"], "v0.2-m4")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-m3",
+            self.assertIn("v0.2-m4",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14404,7 +14404,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-m3", "sha256": digest,
+                {"tag": "v0.2-m4", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14423,7 +14423,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-m3", "sha256": digest,
+                {"tag": "v0.2-m4", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14448,7 +14448,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-m3", "sha256": digest,
+                {"tag": "v0.2-m4", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14474,7 +14474,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-m3"}))
+                json.dumps({"tag": "v0.2-m4"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14588,7 +14588,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-m3", with_sha=True):
+    def _release(self, tag="v0.2-m4", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14638,15 +14638,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-shd",
-                    "release": self._release(tag="v0.2-shd")}
+            return {"state": "current", "latest": "v0.2-m3",
+                    "release": self._release(tag="v0.2-m3")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-shd", self._infos[0][1])
+        self.assertIn("v0.2-m3", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14666,8 +14666,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-shd",
-                    "release": self._release(tag="v0.2-shd")}
+            return {"state": "current", "latest": "v0.2-m3",
+                    "release": self._release(tag="v0.2-m3")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14696,14 +14696,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-m3",
+            return {"state": "newer", "latest": "v0.2-m4",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-m3", self._questions[0][1])
+        self.assertIn("v0.2-m4", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14714,7 +14714,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-m3",
+            return {"state": "newer", "latest": "v0.2-m4",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14822,7 +14822,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-m3")
+            self.assertEqual(pending["tag"], "v0.2-m4")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14834,7 +14834,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-shd",
+            return {"state": "current", "latest": "v0.2-m3",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -15599,14 +15599,14 @@ class PackTests(unittest.TestCase):
 
     def test_requirement_status(self):
         status, _msg = packs_mod.requirement_status(
-            ">=0.2", "0.2-shd")
+            ">=0.2", "0.2-m3")
         self.assertEqual(status, "ok")
         status, message = packs_mod.requirement_status(
-            ">=9.9", "0.2-shd")
+            ">=9.9", "0.2-m3")
         self.assertEqual(status, "refused")
         self.assertIn("9.9", message)
         status, _msg = packs_mod.requirement_status(
-            "banana", "0.2-shd")
+            "banana", "0.2-m3")
         self.assertEqual(status, "warning")
 
 
@@ -16713,6 +16713,939 @@ class QtShadingModeTests(unittest.TestCase):
         self.assertNotIn("empty", vp._wireframes)
         window.close()
 
+
+def _m3_counts(mesh):
+    topology = meshedit_mod.MeshTopology(mesh)
+    return (len(mesh["positions"]) // 3, topology.vertex_count,
+            topology.edge_count, topology.face_count)
+
+
+def _m3_edge_uses(mesh):
+    topology = meshedit_mod.MeshTopology(mesh)
+    uses = {}
+    for face in topology.faces:
+        for i in range(3):
+            a, b = face[i], face[(i + 1) % 3]
+            if a != b:
+                edge = tuple(sorted((a, b)))
+                uses[edge] = uses.get(edge, 0) + 1
+    return uses
+
+
+def _m3_face_values(mesh, face, field, width):
+    return [mesh[field][mesh["indices"][face * 3 + i] * width:
+                        mesh["indices"][face * 3 + i] * width + width]
+            for i in range(3)]
+
+
+def _m3_translated_box(size, offset):
+    soup = geometry.tessellate("box", {"size": list(size)})
+    return {"positions": [v + offset[i % 3]
+                          for i, v in enumerate(soup["positions"])],
+            "normals": list(soup["normals"]),
+            "uvs": list(soup["uvs"]),
+            "indices": list(range(len(soup["positions"]) // 3))}
+
+
+class MeshConstructionTests(unittest.TestCase):
+    """M3 headless construction: exact topology for every tool,
+    watertight results where the geometry closes, UVs and normals,
+    untouched inputs, plain-words refusals, and real box workflows.
+
+    The shared box is 100 x 80 x 60 cm, 36 split render vertices,
+    8 editable vertices, 18 edges, 12 triangles; faces 2 and 3 are
+    its top, at z = 30.
+    """
+
+    def _assert_watertight(self, mesh):
+        self.assertEqual(set(_m3_edge_uses(mesh).values()), {2})
+
+    def _assert_unit_normals(self, mesh):
+        for base in range(0, len(mesh["normals"]), 3):
+            self.assertAlmostEqual(
+                math.sqrt(sum(v * v for v in
+                              mesh["normals"][base:base + 3])),
+                1.0, places=6)
+
+    def test_selection_modes_cover_whole_faces_only(self):
+        mesh = _m1_box_mesh()
+        topology = meshedit_mod.MeshTopology(mesh)
+        self.assertEqual(meshedit_mod.selected_face_indices(
+            topology, "face", {2, 3, 99}), {2, 3})
+        self.assertEqual(meshedit_mod.selected_face_indices(
+            topology, "vertex", {4, 5, 6, 7}), {2, 3})
+        self.assertEqual(meshedit_mod.selected_face_indices(
+            topology, "vertex", {4, 5}), set())
+        self.assertEqual(meshedit_mod.selected_face_indices(
+            topology, "edge", {5, 6, 7, 8, 9}), {2, 3})
+        self.assertEqual(meshedit_mod.selected_face_indices(
+            topology, "edge", {5, 6}), set())
+        # The tools agree: the same top picked by corners or by
+        # edges builds exactly what picking its faces builds.
+        by_face = meshedit_mod.extrude_faces(mesh, "face", {2, 3}, 20.0)
+        self.assertEqual(meshedit_mod.extrude_faces(
+            mesh, "vertex", {4, 5, 6, 7}, 20.0), by_face)
+        self.assertEqual(meshedit_mod.extrude_faces(
+            mesh, "edge", {5, 6, 7, 8, 9}, 20.0), by_face)
+
+    def test_extrude_box_top_exact_watertight_uvs_normals(self):
+        mesh = _m1_box_mesh()
+        result, mode, selection = meshedit_mod.extrude_faces(
+            mesh, "face", {2, 3}, 20.0)
+        self.assertEqual((mode, selection), ("face", {2, 3}))
+        # 8 wall triangles on the 4 border edges only. The diagonal
+        # the top triangles share gets no wall.
+        self.assertEqual(_m3_counts(result), (52, 12, 30, 20))
+        self._assert_watertight(result)
+        self._assert_unit_normals(result)
+        meshfile.validate_mesh(result)
+        topology = meshedit_mod.MeshTopology(result)
+        self.assertEqual(
+            sorted({topology.vertex_positions[v]
+                    for i in (2, 3) for v in topology.faces[i]}),
+            [(-50.0, -40.0, 50.0), (-50.0, 40.0, 50.0),
+             (50.0, -40.0, 50.0), (50.0, 40.0, 50.0)])
+        # The cap keeps the top's own UVs at its own indices, and
+        # each new wall carries one whole 0..1 tile.
+        for face in (2, 3):
+            self.assertEqual(_m3_face_values(result, face, "uvs", 2),
+                             _m3_face_values(mesh, face, "uvs", 2))
+            self.assertEqual(_m3_face_values(result, face, "normals", 3),
+                             [[0.0, 0.0, 1.0]] * 3)
+        for face in range(12, 20, 2):
+            self.assertEqual(_m3_face_values(result, face, "uvs", 2),
+                             [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])
+            self.assertEqual(
+                _m3_face_values(result, face + 1, "uvs", 2),
+                [[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+        # Crisp walls: the first wall faces front, not up.
+        self.assertEqual(_m3_face_values(result, 12, "normals", 3),
+                         [[0.0, -1.0, 0.0]] * 3)
+
+    def test_extrude_negative_and_disjoint_regions(self):
+        mesh = _m1_box_mesh()
+        result, mode, selection = meshedit_mod.extrude_faces(
+            mesh, "face", {2, 3}, -10.0)
+        self.assertEqual(_m3_counts(result), (52, 12, 30, 20))
+        self._assert_watertight(result)
+        topology = meshedit_mod.MeshTopology(result)
+        self.assertEqual({topology.vertex_positions[v][2]
+                          for i in selection
+                          for v in topology.faces[i]}, {20.0})
+        # Top and bottom share no edge, so each region goes its own
+        # way instead of cancelling into no direction at all.
+        result, mode, selection = meshedit_mod.extrude_faces(
+            mesh, "face", {0, 1, 2, 3}, 10.0)
+        self.assertEqual((mode, selection), ("face", {0, 1, 2, 3}))
+        self.assertEqual(_m3_counts(result), (68, 16, 42, 28))
+        self._assert_watertight(result)
+        points = meshedit_mod.MeshTopology(result).vertex_positions
+        self.assertEqual((min(p[2] for p in points),
+                          max(p[2] for p in points)), (-40.0, 40.0))
+
+    def test_inset_box_top_corner_travel_exact(self):
+        mesh = _m1_box_mesh()
+        result, mode, selection = meshedit_mod.inset_faces(
+            mesh, "face", {2, 3}, 10.0)
+        self.assertEqual((mode, selection), ("face", {2, 3}))
+        self.assertEqual(_m3_counts(result), (52, 12, 30, 20))
+        self._assert_watertight(result)
+        self._assert_unit_normals(result)
+        topology = meshedit_mod.MeshTopology(result)
+        inner = sorted({topology.vertex_positions[v]
+                        for i in (2, 3) for v in topology.faces[i]})
+        self.assertEqual(len(inner), 4)
+        # The amount is corner travel toward the middle, honestly:
+        # every corner started hypot(50, 40) cm from the centre and
+        # now sits exactly 10 cm nearer, still in the top plane. It
+        # is not the perpendicular width of the ring.
+        for point in inner:
+            self.assertEqual(point[2], 30.0)
+            self.assertAlmostEqual(math.hypot(point[0], point[1]),
+                                   math.hypot(50.0, 40.0) - 10.0,
+                                   places=9)
+        for face in (2, 3):
+            self.assertEqual(_m3_face_values(result, face, "uvs", 2),
+                             _m3_face_values(mesh, face, "uvs", 2))
+            self.assertEqual(_m3_face_values(result, face, "normals", 3),
+                             [[0.0, 0.0, 1.0]] * 3)
+        self.assertEqual(_m3_face_values(result, 12, "uvs", 2),
+                         [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])
+
+    def test_merge_vertices_centre_collapsed_faces_and_lone(self):
+        mesh = _m1_box_mesh()
+        result, mode, selection = meshedit_mod.merge_vertices(
+            mesh, "vertex", {0, 1})
+        self.assertEqual((mode, selection), ("vertex", {0}))
+        # Two bottom corners become one; the two triangles that
+        # needed both of them collapse and go.
+        self.assertEqual(_m3_counts(result), (30, 7, 15, 10))
+        self._assert_watertight(result)
+        self._assert_unit_normals(result)
+        topology = meshedit_mod.MeshTopology(result)
+        self.assertEqual(topology.vertex_positions[0],
+                         (-50.0, 0.0, -30.0))
+        # The merged corner is still split per surviving face, so
+        # its texture seams survive: five render copies in one spot.
+        copies = [i for i in range(len(result["positions"]) // 3)
+                  if tuple(result["positions"][i * 3:i * 3 + 3])
+                  == (-50.0, 0.0, -30.0)]
+        self.assertEqual(len(copies), 5)
+        self.assertIn([1.0, 0.0],
+                      [result["uvs"][i * 2:i * 2 + 2] for i in copies])
+        # Edge and face selections name their corners too.
+        self.assertEqual(meshedit_mod.merge_vertices(
+            mesh, "edge", {0})[0], result)
+        # A merged vertex whose last face collapsed is kept, ready
+        # to build a face from, and the selection names it.
+        two = {"positions": [0, 0, 0, 10, 0, 0, 0, 10, 0,
+                             100, 0, 0, 110, 0, 0, 100, 10, 0],
+               "normals": [0, 0, 1] * 6,
+               "uvs": [0, 0, 1, 0, 0, 1] * 2,
+               "indices": [0, 1, 2, 3, 4, 5]}
+        result, mode, selection = meshedit_mod.merge_vertices(
+            two, "vertex", {0, 1, 2})
+        self.assertEqual(_m3_counts(result), (4, 4, 3, 1))
+        self.assertEqual((mode, selection), ("vertex", {3}))
+        point = meshedit_mod.MeshTopology(result).vertex_positions[3]
+        self.assertAlmostEqual(point[0], 10.0 / 3.0)
+        self.assertAlmostEqual(point[1], 10.0 / 3.0)
+        meshfile.validate_mesh(result)
+
+    def test_subdivide_one_face_conforming_interpolated_uvs(self):
+        mesh = _m1_box_mesh()
+        result, mode, selection = meshedit_mod.subdivide_faces(
+            mesh, "face", {2})
+        self.assertEqual((mode, selection), ("face", {2, 3, 4, 5}))
+        # The picked triangle becomes four and every neighbour
+        # sharing a split edge is retriangulated around the same
+        # midpoint: 18 triangles, no T-junction, still watertight.
+        self.assertEqual(_m3_counts(result), (42, 11, 27, 18))
+        self._assert_watertight(result)
+        self._assert_unit_normals(result)
+        self.assertEqual(
+            [_m3_face_values(result, face, "uvs", 2)
+             for face in (2, 3, 4, 5)],
+            [[[0.0, 0.0], [0.5, 0.0], [0.5, 0.5]],
+             [[0.5, 0.0], [1.0, 0.0], [1.0, 0.5]],
+             [[0.5, 0.5], [1.0, 0.5], [1.0, 1.0]],
+             [[0.5, 0.0], [1.0, 0.5], [0.5, 0.5]]])
+        for face in (2, 3, 4, 5):
+            self.assertEqual(_m3_face_values(result, face, "normals", 3),
+                             [[0.0, 0.0, 1.0]] * 3)
+        result, mode, selection = meshedit_mod.subdivide_faces(
+            mesh, "face", {2, 3})
+        self.assertEqual(selection, set(range(2, 10)))
+        self.assertEqual(_m3_counts(result), (46, 13, 33, 22))
+        self._assert_watertight(result)
+
+    def test_subdivide_smooth_and_pole_triangles(self):
+        # A smooth indexed cylinder shares render vertices along
+        # its side; subdividing two side faces keeps it watertight.
+        indexed = geometry.tessellate_indexed(
+            "cylinder", {"radius": 40.0, "height": 80.0,
+                         "segments": 12})
+        cylinder = {key: list(indexed[key]) for key in
+                    ("positions", "normals", "uvs", "indices")}
+        self.assertEqual(_m3_counts(cylinder), (64, 26, 72, 48))
+        result, mode, selection = meshedit_mod.subdivide_faces(
+            cylinder, "face", {0, 1})
+        self.assertEqual(selection, set(range(8)))
+        self.assertEqual(_m3_counts(result), (72, 31, 87, 58))
+        self._assert_watertight(result)
+        self._assert_unit_normals(result)
+        # Reblend's sphere carries zero-area pole triangles. A
+        # selection holding some is ordinary work: the pole
+        # triangles ride along whole, the real faces split.
+        indexed = geometry.tessellate_indexed(
+            "sphere", {"radius": 50.0, "segments": 16, "rings": 8})
+        sphere = {key: list(indexed[key]) for key in
+                  ("positions", "normals", "uvs", "indices")}
+        self.assertEqual(_m3_counts(sphere), (185, 129, 368, 256))
+        result, mode, selection = meshedit_mod.subdivide_faces(
+            sphere, "face", set(range(16)))
+        self.assertEqual(_m3_counts(result), (211, 146, 428, 290))
+        self.assertEqual(selection, set(range(40)))
+        meshfile.validate_mesh(result)
+        # Merging one real edge drops only the two faces it
+        # collapses. The untouched pole triangles are not the
+        # merge's to throw away.
+        result, mode, selection = meshedit_mod.merge_vertices(
+            sphere, "vertex", {33, 34})
+        self.assertEqual(_m3_counts(result), (185, 128, 365, 254))
+        self.assertEqual((mode, selection), ("vertex", {33}))
+
+    def test_duplicate_geometry_offset_uvs_original_kept(self):
+        mesh = _m1_box_mesh()
+        result, mode, selection = meshedit_mod.duplicate_geometry(
+            mesh, "face", {2, 3}, (120.0, 0.0, 0.0))
+        self.assertEqual((mode, selection), ("face", {12, 13}))
+        self.assertEqual(_m3_counts(result), (42, 12, 23, 14))
+        self._assert_unit_normals(result)
+        for face in range(12):
+            self.assertEqual(
+                _m3_face_values(result, face, "positions", 3),
+                _m3_face_values(mesh, face, "positions", 3))
+            self.assertEqual(_m3_face_values(result, face, "uvs", 2),
+                             _m3_face_values(mesh, face, "uvs", 2))
+        for old, new in ((2, 12), (3, 13)):
+            self.assertEqual(_m3_face_values(result, new, "uvs", 2),
+                             _m3_face_values(mesh, old, "uvs", 2))
+            self.assertEqual(
+                _m3_face_values(result, new, "positions", 3),
+                [[p[0] + 120.0, p[1], p[2]] for p in
+                 _m3_face_values(mesh, old, "positions", 3)])
+
+    def test_separate_geometry_both_halves_exact(self):
+        mesh = _m1_box_mesh()
+        remaining, separated = meshedit_mod.separate_geometry(
+            mesh, "face", {2, 3})
+        self.assertEqual(_m3_counts(remaining), (30, 8, 17, 10))
+        self.assertEqual(_m3_counts(separated), (6, 4, 5, 2))
+        self._assert_unit_normals(remaining)
+        self._assert_unit_normals(separated)
+        # Same local space, same faces between them: nothing moves,
+        # nothing is lost, and the UVs ride along.
+        def faces(part):
+            return sorted(
+                (tuple(tuple(p) for p in
+                       _m3_face_values(part, i, "positions", 3)),
+                 tuple(tuple(p) for p in
+                       _m3_face_values(part, i, "uvs", 2)))
+                for i in range(len(part["indices"]) // 3))
+        self.assertEqual(sorted(faces(remaining) + faces(separated)),
+                         faces(mesh))
+
+    def test_create_face_closes_hole_facing_and_uvs(self):
+        mesh = _m1_box_mesh()
+        topology = meshedit_mod.MeshTopology(mesh)
+        open_mesh = topology.delete_selection(mesh, "face", {2, 3})
+        self.assertEqual(_m3_counts(open_mesh), (30, 8, 17, 10))
+        result, mode, selection = meshedit_mod.create_face(
+            open_mesh, "vertex", {4, 5, 6, 7})
+        self.assertEqual((mode, selection), ("face", {10, 11}))
+        self.assertEqual(_m3_counts(result), (34, 8, 18, 12))
+        self._assert_watertight(result)
+        # The new top faces the way the shape around the hole does,
+        # with a planar 0..1 map running along the box.
+        self.assertEqual(_m3_face_values(result, 10, "uvs", 2),
+                         [[0.0, 1.0], [0.0, 0.0], [1.0, 0.0]])
+        self.assertEqual(_m3_face_values(result, 11, "uvs", 2),
+                         [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
+        for face in (10, 11):
+            self.assertEqual(_m3_face_values(result, face, "normals", 3),
+                             [[0.0, 0.0, 1.0]] * 3)
+        # The border edges name the same corners and build the
+        # same face.
+        self.assertEqual(meshedit_mod.create_face(
+            open_mesh, "edge", {7, 11, 14, 16}), (result, mode,
+                                                   selection))
+
+    def test_create_face_convex_fan_and_plain_refusals(self):
+        def with_points(points):
+            return {"positions": [1000, 0, 0, 1010, 0, 0, 1000, 10, 0]
+                    + [v for point in points for v in point],
+                    "normals": [0, 0, 1] * (3 + len(points)),
+                    "uvs": [0, 0] * (3 + len(points)),
+                    "indices": [0, 1, 2]}
+
+        triangle = with_points([(0, 0, 0), (10, 0, 0), (0, 10, 0)])
+        result, mode, selection = meshedit_mod.create_face(
+            triangle, "vertex", {3, 4, 5})
+        self.assertEqual((mode, selection), ("face", {1}))
+        self.assertEqual(_m3_counts(result), (6, 6, 6, 2))
+        pentagon = with_points([
+            (math.cos(i * 2 * math.pi / 5) * 10.0,
+             math.sin(i * 2 * math.pi / 5) * 10.0, 0.0)
+            for i in range(5)])
+        result, mode, selection = meshedit_mod.create_face(
+            pentagon, "vertex", set(range(3, 8)))
+        # Five convex corners fan into three honest triangles.
+        self.assertEqual(selection, {1, 2, 3})
+        self.assertEqual(_m3_counts(result), (8, 8, 10, 4))
+        for points, words in (
+                ([(0, 0, 0), (10, 0, 0), (20, 0, 0)], "straight line"),
+                ([(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0),
+                  (5, 5, 0)], "in the middle"),
+                ([(0, 0, 0), (20, 0, 0), (20, 20, 0), (10, 5, 0),
+                  (0, 20, 0)], "convex")):
+            mesh = with_points(points)
+            before = copy.deepcopy(mesh)
+            with self.assertRaises(meshedit_mod.MeshEditError) as caught:
+                meshedit_mod.create_face(
+                    mesh, "vertex", set(range(3, 3 + len(points))))
+            self.assertIn(words, str(caught.exception))
+            self.assertNotIn("—", str(caught.exception))
+            self.assertEqual(mesh, before)
+
+    def test_join_meshes_exact_no_hidden_render_weld(self):
+        mesh = _m1_box_mesh()
+        other = _m3_translated_box((100.0, 80.0, 60.0),
+                                   (100.0, 0.0, 0.0))
+        result, mode, selection = meshedit_mod.join_meshes(mesh, other)
+        self.assertEqual((mode, selection),
+                         ("face", set(range(12, 24))))
+        # The boxes touch at x = 50, so four exact positions are
+        # one editable vertex each, as M1 always said. No render
+        # vertex is welded behind anyone's back: 36 + 36 stay.
+        self.assertEqual(_m3_counts(result), (72, 12, 32, 24))
+        self._assert_unit_normals(result)
+        for face in range(12):
+            self.assertEqual(
+                _m3_face_values(result, face + 12, "positions", 3),
+                _m3_face_values(other, face, "positions", 3))
+            self.assertEqual(
+                _m3_face_values(result, face + 12, "uvs", 2),
+                _m3_face_values(other, face, "uvs", 2))
+
+    def test_invalid_tools_plain_words_input_unchanged(self):
+        mesh = _m1_box_mesh()
+        empty = {"positions": [], "normals": [], "uvs": [],
+                 "indices": []}
+        cases = (
+            (lambda: meshedit_mod.extrude_faces(
+                mesh, "face", set(), 10.0), "at least one face"),
+            (lambda: meshedit_mod.extrude_faces(
+                mesh, "vertex", {4, 5}, 10.0), "whole face"),
+            (lambda: meshedit_mod.extrude_faces(
+                mesh, "face", {2}, 0.0), "zero"),
+            (lambda: meshedit_mod.extrude_faces(
+                mesh, "face", {2}, float("nan")), "distance in cm"),
+            (lambda: meshedit_mod.extrude_faces(
+                mesh, "face", {2}, True), "distance in cm"),
+            (lambda: meshedit_mod.extrude_faces(
+                mesh, "face", set(range(12)), 10.0), "every way"),
+            (lambda: meshedit_mod.extrude_faces(
+                mesh, "corner", {2}, 10.0), "vertices, edges, or faces"),
+            (lambda: meshedit_mod.inset_faces(
+                mesh, "face", {2, 3}, -1.0), "above zero"),
+            (lambda: meshedit_mod.inset_faces(
+                mesh, "face", {2, 3}, 100.0), "too large"),
+            (lambda: meshedit_mod.inset_faces(
+                mesh, "face", set(range(12)), 5.0), "no outside border"),
+            (lambda: meshedit_mod.merge_vertices(
+                mesh, "vertex", {0}), "at least two"),
+            (lambda: meshedit_mod.merge_vertices(
+                mesh, "vertex", set(range(8))), "no faces at all"),
+            (lambda: meshedit_mod.subdivide_faces(
+                mesh, "face", set()), "at least one face"),
+            (lambda: meshedit_mod.duplicate_geometry(
+                mesh, "face", {2}, (0.0, 0.0, 0.0)), "exactly in place"),
+            (lambda: meshedit_mod.duplicate_geometry(
+                mesh, "face", {2}, (1.0, 2.0)), "an x, a y, and a z"),
+            (lambda: meshedit_mod.separate_geometry(
+                mesh, "face", set(range(12))), "every face"),
+            (lambda: meshedit_mod.create_face(
+                mesh, "face", {2}), "not from faces"),
+            (lambda: meshedit_mod.create_face(
+                mesh, "vertex", {0, 1}), "at least three"),
+            (lambda: meshedit_mod.create_face(
+                mesh, "vertex", {4, 5, 6}), "already has a face"),
+            (lambda: meshedit_mod.join_meshes(mesh, empty), "no faces"),
+            (lambda: meshedit_mod.join_meshes(empty, mesh), "no faces"),
+        )
+        for call, words in cases:
+            before = copy.deepcopy(mesh)
+            with self.assertRaises(meshedit_mod.MeshEditError) as caught:
+                call()
+            self.assertIn(words, str(caught.exception))
+            self.assertNotIn("—", str(caught.exception))
+            self.assertEqual(mesh, before)
+
+    def test_successful_tools_leave_input_and_recompute_normals(self):
+        mesh = _m1_box_mesh()
+        other = _m3_translated_box((100.0, 80.0, 60.0),
+                                   (150.0, 0.0, 0.0))
+        calls = (
+            lambda: meshedit_mod.extrude_faces(mesh, "face", {2, 3}, 20.0),
+            lambda: meshedit_mod.inset_faces(mesh, "face", {2, 3}, 10.0),
+            lambda: meshedit_mod.merge_vertices(mesh, "vertex", {0, 1}),
+            lambda: meshedit_mod.subdivide_faces(mesh, "face", {2}),
+            lambda: meshedit_mod.duplicate_geometry(
+                mesh, "face", {2, 3}, (120.0, 0.0, 0.0)),
+            lambda: meshedit_mod.separate_geometry(mesh, "face", {2, 3}),
+            lambda: meshedit_mod.join_meshes(mesh, other),
+        )
+        for call in calls:
+            before = copy.deepcopy(mesh)
+            other_before = copy.deepcopy(other)
+            call()
+            self.assertEqual(mesh, before)
+            self.assertEqual(other, other_before)
+        # Custom stored normals do not survive a construction tool:
+        # normals are rebuilt from the faces, and the docs say so.
+        custom = _m1_box_mesh()
+        custom["normals"] = [0.0, 0.0, 1.0] * 36
+        result = meshedit_mod.extrude_faces(
+            custom, "face", {2, 3}, 20.0)[0]
+        self.assertEqual(_m3_face_values(result, 0, "normals", 3),
+                         [[0.0, 0.0, -1.0]] * 3)
+
+    def test_cabinet_panel_from_box_workflow(self):
+        # A cabinet body with a recessed, subdivided panel, built
+        # the way a person builds it: inset the face, push the
+        # inner panel in, then split the panel for more detail.
+        # Each tool hands back the selection the next one needs.
+        mesh = _m1_box_mesh()
+        mesh, mode, selection = meshedit_mod.inset_faces(
+            mesh, "face", {2, 3}, 12.0)
+        self.assertEqual((mode, selection), ("face", {2, 3}))
+        self.assertEqual(_m3_counts(mesh), (52, 12, 30, 20))
+        self._assert_watertight(mesh)
+        mesh, mode, selection = meshedit_mod.extrude_faces(
+            mesh, mode, selection, -6.0)
+        self.assertEqual((mode, selection), ("face", {2, 3}))
+        self.assertEqual(_m3_counts(mesh), (68, 16, 42, 28))
+        self._assert_watertight(mesh)
+        topology = meshedit_mod.MeshTopology(mesh)
+        self.assertEqual({topology.vertex_positions[v][2]
+                          for i in selection
+                          for v in topology.faces[i]}, {24.0})
+        mesh, mode, selection = meshedit_mod.subdivide_faces(
+            mesh, mode, selection)
+        self.assertEqual((mode, selection), ("face", set(range(2, 10))))
+        self.assertEqual(_m3_counts(mesh), (78, 21, 57, 38))
+        self._assert_watertight(mesh)
+        self._assert_unit_normals(mesh)
+        meshfile.validate_mesh(mesh)
+
+    def test_table_from_boxes_workflow(self):
+        # One leg copied across, both legs copied back, then the
+        # four legs joined under a top: a 150 x 90 cm table, 78 cm
+        # high, every part closed and nothing welded in secret.
+        leg = _m3_translated_box((8.0, 8.0, 72.0),
+                                 (-60.0, -30.0, 36.0))
+        legs, mode, selection = meshedit_mod.duplicate_geometry(
+            leg, "face", set(range(12)), (120.0, 0.0, 0.0))
+        self.assertEqual(_m3_counts(legs), (72, 16, 36, 24))
+        legs, mode, selection = meshedit_mod.duplicate_geometry(
+            legs, "face", set(range(24)), (0.0, 60.0, 0.0))
+        self.assertEqual(selection, set(range(24, 48)))
+        self.assertEqual(_m3_counts(legs), (144, 32, 72, 48))
+        top = _m3_translated_box((150.0, 90.0, 6.0), (0.0, 0.0, 75.0))
+        table, mode, selection = meshedit_mod.join_meshes(top, legs)
+        self.assertEqual((mode, selection), ("face", set(range(12, 60))))
+        self.assertEqual(_m3_counts(table), (180, 40, 90, 60))
+        self._assert_watertight(table)
+        self._assert_unit_normals(table)
+        points = meshedit_mod.MeshTopology(table).vertex_positions
+        self.assertEqual([(min(p[i] for p in points),
+                           max(p[i] for p in points)) for i in range(3)],
+                         [(-75.0, 75.0), (-45.0, 45.0), (0.0, 78.0)])
+        # Legs stand at the four corners, tops meeting the top.
+        feet = sorted({(p[0], p[1]) for p in points if p[2] == 0.0})
+        self.assertEqual(len(feet), 16)
+        self.assertIn((-64.0, -34.0), feet)
+        self.assertIn((64.0, 34.0), feet)
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtMeshConstructionTests(unittest.TestCase):
+    """M3 GUI: the Build row and Amount, every tool through its
+    real button or menu action, refusals that change nothing, one
+    undo step per tool, Separate identity, and Join transforms."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = QtWidgets.QApplication.instance()
+        if cls._app is None:
+            cls._app = QtWidgets.QApplication([])
+        from light_engine.window import MainWindow
+        cls.MainWindow = MainWindow
+
+    def _pump(self, rounds=8):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(rounds):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(25)
+
+    def _mesh_object(self, object_id="crate", name="Crate", mesh=None,
+                     material=None):
+        obj = scene_mod.new_object("mesh", name=name, material=material)
+        obj.update({"id": object_id,
+                    "mesh_data": mesh if mesh is not None
+                    else _m1_box_mesh(),
+                    "mesh_revision": 0})
+        return obj
+
+    def _window(self, objects=None, select="crate", scene=None):
+        if scene is None:
+            scene = scene_mod.new_scene()
+            scene["objects"] = objects if objects is not None \
+                else [self._mesh_object()]
+        window = self.MainWindow(scene=scene)
+        window.resize(1366, 768)
+        window.show()
+        self._pump()
+        if select and scene_mod.find_object(window.scene, select):
+            window._select(select)
+        vp = window._viewport
+        vp.target = (0.0, 0.0, 0.0)
+        vp.distance = 520.0
+        vp.azimuth = -126.0
+        vp.elevation = 29.0
+        self._pump(4)
+        return window
+
+    def _enter(self, window, mode="face", selection=()):
+        self.assertTrue(window._enter_edit_mode())
+        window._set_element_mode(mode)
+        window._viewport.set_edit_selection(set(selection))
+        window._sync_edit_controls()
+        self._pump(3)
+        return window._viewport
+
+    def _mesh(self, window, object_id="crate"):
+        return scene_mod.find_object(window.scene, object_id)["mesh_data"]
+
+    def test_build_row_edit_only_amount_controls_no_scene_change(self):
+        window = self._window()
+        self.assertFalse(window._build_row.isVisible())
+        self.assertFalse(window.isWindowModified())
+        vp = self._enter(window)
+        self.assertTrue(window._build_row.isVisible())
+        self.assertTrue(window._edit_row.isVisible())
+        self.assertEqual(set(window._build_actions),
+                         {"extrude", "inset", "merge", "subdivide",
+                          "duplicate", "separate", "create_face"})
+        self.assertEqual(
+            {name: action.text()
+             for name, action in window._build_actions.items()},
+            {"extrude": "Extrude", "inset": "Inset", "merge": "Merge",
+             "subdivide": "Subdivide", "duplicate": "Duplicate",
+             "separate": "Separate", "create_face": "Make face"})
+        self.assertEqual(set(window._build_buttons),
+                         {"extrude", "inset", "build", "join"})
+        self.assertEqual(
+            [action.data() for action in
+             window._build_buttons["build"].menu().actions()],
+            ["extrude", "inset", "merge", "subdivide", "duplicate",
+             "separate", "create_face"])
+        for control in list(window._build_actions.values()) \
+                + list(window._build_buttons.values()):
+            self.assertTrue(control.toolTip())
+            self.assertNotIn("—", control.toolTip())
+            self.assertNotIn("&", control.text())
+        before = copy.deepcopy(window.scene)
+        self.assertEqual(window._build_amount_spin.value(), 10.0)
+        self.assertEqual(window._build_amount_slider.value(), 100)
+        window._build_amount_slider.setValue(205)
+        self.assertEqual(window._build_amount_spin.value(), 20.5)
+        window._build_amount_spin.setValue(-6.0)
+        self.assertEqual(window._build_amount_slider.value(), -60)
+        # A typed amount past the slider stands as typed; the
+        # slider only sits at its end.
+        window._build_amount_spin.setValue(500.0)
+        self.assertEqual(window._build_amount_cm(), 500.0)
+        self.assertEqual(window._build_amount_slider.value(), 2000)
+        self._pump(3)
+        self.assertEqual(window.scene, before)
+        self.assertEqual(len(window._undo_stack), 0)
+        self.assertFalse(window.isWindowModified())
+        window._set_work_mode("object")
+        self.assertFalse(vp.edit_mode)
+        self.assertFalse(window._build_row.isVisible())
+        window.close()
+
+    def test_extrude_inset_buttons_actions_undo_redo(self):
+        window = self._window()
+        vp = self._enter(window, "face", {2, 3})
+        original = copy.deepcopy(self._mesh(window))
+        window._build_amount_spin.setValue(20.0)
+        window._build_buttons["extrude"].click()
+        self._pump(3)
+        self.assertEqual(_m3_counts(self._mesh(window)),
+                         (52, 12, 30, 20))
+        self.assertEqual(set(_m3_edge_uses(self._mesh(window)).values()),
+                         {2})
+        self.assertEqual(vp.edit_selection, {2, 3})
+        self.assertEqual(len(window._undo_stack), 1)
+        self.assertTrue(window.isWindowModified())
+        self.assertIn("Extruded 20.0 cm",
+                      window.statusBar().currentMessage())
+        extruded = copy.deepcopy(self._mesh(window))
+        window.undo()
+        self.assertTrue(vp.edit_mode)
+        self.assertEqual(self._mesh(window), original)
+        window.redo()
+        self.assertEqual(self._mesh(window), extruded)
+        window.undo()
+        # Inset through its button, then the recess through the
+        # Build menu's Extrude action: the cabinet panel, in the GUI.
+        window._set_element_mode("face")
+        vp.set_edit_selection({2, 3})
+        window._build_amount_spin.setValue(12.0)
+        window._build_buttons["inset"].click()
+        self._pump(3)
+        self.assertEqual(_m3_counts(self._mesh(window)),
+                         (52, 12, 30, 20))
+        self.assertEqual(vp.edit_selection, {2, 3})
+        window._build_amount_spin.setValue(-6.0)
+        window._build_actions["extrude"].trigger()
+        self._pump(3)
+        self.assertEqual(_m3_counts(self._mesh(window)),
+                         (68, 16, 42, 28))
+        self.assertEqual(len(window._undo_stack), 2)
+        window.undo()
+        self.assertEqual(_m3_counts(self._mesh(window)),
+                         (52, 12, 30, 20))
+        window.close()
+
+    def test_invalid_tools_plain_words_no_undo_or_modified(self):
+        window = self._window()
+        vp = self._enter(window, "face", set())
+        before = copy.deepcopy(window.scene)
+
+        def refused(call, words):
+            self.assertFalse(call())
+            self.assertIn(words, window.statusBar().currentMessage())
+            self.assertNotIn("—", window.statusBar().currentMessage())
+            self.assertEqual(window.scene, before)
+            self.assertEqual(len(window._undo_stack), 0)
+            self.assertFalse(window.isWindowModified())
+
+        refused(lambda: window._apply_mesh_tool("extrude"),
+                "at least one face")
+        vp.set_edit_selection({2, 3})
+        window._build_amount_spin.setValue(500.0)
+        refused(lambda: window._apply_mesh_tool("inset"), "too large")
+        window._build_amount_spin.setValue(0.0)
+        refused(lambda: window._apply_mesh_tool("extrude"), "zero")
+        refused(lambda: window._apply_mesh_tool("duplicate"),
+                "exactly in place")
+        refused(lambda: window._apply_mesh_tool("create_face"),
+                "not from faces")
+        refused(lambda: window._apply_mesh_tool("bevel"),
+                "Unknown mesh tool")
+        window._set_work_mode("object")
+        refused(lambda: window._apply_mesh_tool("extrude"),
+                "Enter Edit mode first")
+        window.close()
+
+    def test_merge_subdivide_duplicate_one_undo_each(self):
+        window = self._window()
+        vp = self._enter(window, "vertex", {0, 1})
+        original = copy.deepcopy(self._mesh(window))
+        window._build_actions["merge"].trigger()
+        self._pump(3)
+        self.assertEqual(_m3_counts(self._mesh(window)), (30, 7, 15, 10))
+        self.assertEqual(vp.edit_element_mode, "vertex")
+        self.assertEqual(vp.edit_selection, {0})
+        self.assertEqual(len(window._undo_stack), 1)
+        window.undo()
+        self.assertEqual(self._mesh(window), original)
+
+        window._set_element_mode("face")
+        vp.set_edit_selection({2})
+        window._build_actions["subdivide"].trigger()
+        self._pump(3)
+        self.assertEqual(_m3_counts(self._mesh(window)), (42, 11, 27, 18))
+        self.assertEqual(vp.edit_selection, {2, 3, 4, 5})
+        self.assertEqual(len(window._undo_stack), 1)
+        window.undo()
+        self.assertEqual(self._mesh(window), original)
+
+        window._set_element_mode("face")
+        vp.set_edit_selection({2, 3})
+        window._build_amount_spin.setValue(120.0)
+        window._build_actions["duplicate"].trigger()
+        self._pump(3)
+        self.assertEqual(_m3_counts(self._mesh(window)), (42, 12, 23, 14))
+        self.assertEqual(vp.edit_selection, {12, 13})
+        self.assertIn("120.0 cm along X",
+                      window.statusBar().currentMessage())
+        copied = copy.deepcopy(self._mesh(window))
+        window.undo()
+        self.assertEqual(self._mesh(window), original)
+        window.redo()
+        self.assertEqual(self._mesh(window), copied)
+        window.close()
+
+    def test_make_face_closes_hole_save_reload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            window = self._window()
+            vp = self._enter(window, "face", {2, 3})
+            self.assertTrue(window._delete_edit_selection())
+            self.assertEqual(_m3_counts(self._mesh(window)),
+                             (30, 8, 17, 10))
+            topology = vp.edit_topology()
+            top = {i for i, point in enumerate(topology.vertex_positions)
+                   if point[2] == 30.0}
+            self.assertEqual(top, {4, 5, 6, 7})
+            window._set_element_mode("vertex")
+            vp.set_edit_selection(top)
+            window._build_actions["create_face"].trigger()
+            self._pump(3)
+            self.assertEqual(_m3_counts(self._mesh(window)),
+                             (34, 8, 18, 12))
+            self.assertEqual(set(_m3_edge_uses(
+                self._mesh(window)).values()), {2})
+            self.assertEqual(vp.edit_element_mode, "face")
+            self.assertEqual(vp.edit_selection, {10, 11})
+            self.assertEqual(len(window._undo_stack), 2)
+            made = copy.deepcopy(self._mesh(window))
+            window.undo()
+            self.assertEqual(_m3_counts(self._mesh(window)),
+                             (30, 8, 17, 10))
+            window.redo()
+            self.assertEqual(self._mesh(window), made)
+            path = os.path.join(tmp, "scene.json")
+            scene_mod.save_scene(window.scene, path)
+            loaded = scene_mod.load_scene(path)
+            self.assertEqual(scene_mod.find_object(
+                loaded, "crate")["mesh_data"], made)
+            window.close()
+
+    def test_separate_identity_material_transform_undo_redo(self):
+        obj = self._mesh_object(material={"base_color": "#336699",
+                                          "roughness": 0.31})
+        obj.update({"position": [10.0, 20.0, 30.0],
+                    "rotation": [5.0, 10.0, 15.0],
+                    "scale": [1.2, 0.8, 1.5],
+                    "cast_shadow": False})
+        scene = scene_mod.new_scene()
+        scene["objects"] = [obj]
+        scene["animation"]["keys"]["crate"] = {
+            "position": [[0, [10.0, 20.0, 30.0]]]}
+        window = self._window(scene=scene)
+        scene_mod.find_object(window.scene, "crate")["mesh_file"] = \
+            "assets/crate.mesh.json"
+        vp = self._enter(window, "face", {2, 3})
+        before = copy.deepcopy(window.scene)
+        window._build_actions["separate"].trigger()
+        self._pump(3)
+        self.assertEqual(len(window.scene["objects"]), 2)
+        self.assertEqual(len(window._undo_stack), 1)
+        original = scene_mod.find_object(window.scene, "crate")
+        part = next(o for o in window.scene["objects"]
+                    if o["id"] != "crate")
+        self.assertEqual(_m3_counts(original["mesh_data"]),
+                         (30, 8, 17, 10))
+        self.assertEqual(_m3_counts(part["mesh_data"]), (6, 4, 5, 2))
+        self.assertEqual(part["name"], "Crate part")
+        self.assertEqual(part["shape"], "mesh")
+        self.assertNotIn("mesh_file", part)
+        self.assertEqual(part["mesh_revision"], 0)
+        for key in ("position", "rotation", "scale", "material",
+                    "cast_shadow", "receive_shadow", "smooth_shading"):
+            self.assertEqual(part[key], original[key], key)
+        # Keys are stored by object id, so the new part has none and
+        # the original keeps its own.
+        self.assertIn("crate", window.scene["animation"]["keys"])
+        self.assertNotIn(part["id"], window.scene["animation"]["keys"])
+        self.assertEqual(vp.edit_object_id, "crate")
+        self.assertEqual(vp.edit_selection, set())
+        separated = copy.deepcopy(window.scene)
+        window.undo()
+        self.assertEqual(window.scene, before)
+        window.redo()
+        self.assertEqual(window.scene, separated)
+        window.close()
+
+    def test_join_transformed_object_where_it_stands(self):
+        material = {"base_color": "#8a5a2b", "roughness": 0.7}
+        target = self._mesh_object(material=material)
+        target.update({"position": [20.0, -10.0, 30.0],
+                       "rotation": [10.0, 20.0, 30.0],
+                       "scale": [1.5, 0.8, 1.2]})
+        other = scene_mod.new_object(
+            "box", name="Leg", params={"size": [20.0, 20.0, 80.0]},
+            material=material)
+        other.update({"id": "leg", "position": [180.0, 40.0, 40.0],
+                      "rotation": [0.0, 0.0, 25.0],
+                      "scale": [1.0, 2.0, 0.5]})
+        window = self._window([target, other])
+        vp = self._enter(window)
+        window._refresh_join_menu()
+        self.assertEqual(set(window._join_actions), {"leg"})
+        self.assertIn("Leg", window._join_actions["leg"].text())
+        other_matrix = geometry.compose_matrix(
+            other["position"], other["rotation"], other["scale"])
+        soup = geometry.tessellate("box", other["params"])
+        world_before = sorted(
+            tuple(round(v, 6) for v in geometry.apply_matrix(
+                other_matrix, soup["positions"][i:i + 3]))
+            for i in range(0, len(soup["positions"]), 3))
+        before = copy.deepcopy(window.scene)
+        window._join_actions["leg"].trigger()
+        self._pump(3)
+        self.assertEqual([o["id"] for o in window.scene["objects"]],
+                         ["crate"])
+        self.assertEqual(len(window._undo_stack), 1)
+        self.assertEqual(vp.edit_selection, set(range(12, 24)))
+        joined = self._mesh(window)
+        self.assertEqual(_m3_counts(joined)[3], 24)
+        target_now = scene_mod.find_object(window.scene, "crate")
+        for key in ("name", "position", "rotation", "scale", "material"):
+            self.assertEqual(target_now[key], target[key], key)
+        target_matrix = geometry.compose_matrix(
+            target["position"], target["rotation"], target["scale"])
+        world_after = sorted(
+            tuple(round(v, 6) for v in geometry.apply_matrix(
+                target_matrix, point))
+            for face in range(12, 24)
+            for point in _m3_face_values(joined, face, "positions", 3))
+        # Where it stood is where it stands, through both objects'
+        # rotation and uneven scale.
+        self.assertEqual(world_after, world_before)
+        for base in range(0, len(joined["normals"]), 3):
+            self.assertAlmostEqual(
+                math.sqrt(sum(v * v for v in
+                              joined["normals"][base:base + 3])),
+                1.0, places=6)
+        after = copy.deepcopy(window.scene)
+        window.undo()
+        self.assertEqual(window.scene, before)
+        window.redo()
+        self.assertEqual(window.scene, after)
+        window.close()
+
+    def test_join_refusals_material_emitter_animation(self):
+        material = {"base_color": "#8a5a2b", "roughness": 0.7}
+        target = self._mesh_object(material=material)
+        different = scene_mod.new_object(
+            "box", name="Painted",
+            material={"base_color": "#336699", "roughness": 0.7})
+        different["id"] = "painted"
+        animated = scene_mod.new_object("box", name="Moving",
+                                        material=material)
+        animated["id"] = "moving"
+        plain = scene_mod.new_object("box", name="Plain",
+                                     material=material)
+        plain["id"] = "plain"
+        emitter = scene_mod.new_emitter(name="Sparks")
+        emitter["id"] = "sparks"
+        scene = scene_mod.new_scene()
+        scene["objects"] = [target, different, animated, plain, emitter]
+        scene["animation"]["keys"]["moving"] = {
+            "position": [[0, [0.0, 0.0, 0.0]]]}
+        window = self._window(scene=scene)
+        self._enter(window)
+        window._refresh_join_menu()
+        self.assertEqual(set(window._join_actions),
+                         {"painted", "moving", "plain", "sparks"})
+
+        def refused(object_id, words):
+            before = copy.deepcopy(window.scene)
+            self.assertFalse(window._join_mesh_object(object_id))
+            self.assertIn(words, window.statusBar().currentMessage())
+            self.assertIn("Nothing changed",
+                          window.statusBar().currentMessage())
+            self.assertEqual(window.scene, before)
+            self.assertEqual(len(window._undo_stack), 0)
+            self.assertFalse(window.isWindowModified())
+
+        refused("painted", "same material")
+        refused("sparks", "Emitters cannot be joined")
+        refused("moving", "animation keys")
+        refused("crate", "another object")
+        refused("not-there", "another object")
+        # Keys on the edited object refuse just as plainly.
+        window.scene["animation"]["keys"]["crate"] = {
+            "position": [[0, [0.0, 0.0, 0.0]]]}
+        refused("plain", "animation keys")
+        window.close()
 
 if __name__ == "__main__":
     unittest.main()

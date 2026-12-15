@@ -49,6 +49,40 @@ given, the example tabletop scene opens.
   copied into the scene for editing, so the imported file is not
   rewritten. Edited geometry saves in the scene and is used by
   reload and export.
+- Mesh construction (M3), in the Build row that appears under the
+  edit row in Edit mode only: an Amount slider and centimetre box,
+  Extrude and Inset buttons, a Build menu holding Extrude, Inset,
+  Merge, Subdivide, Duplicate, Separate, and Make face, and a Join
+  menu listing the other objects. Changing the Amount alone changes
+  nothing in the scene. Face tools accept faces, or the vertices or
+  edges covering whole faces; half a face is never treated as the
+  whole face. Extrude moves each edge-connected region along its
+  area-weighted normal, with walls only on its border, and a negative
+  Amount pushes it in. Inset shrinks a region inside a new border
+  ring; its Amount is how far each border corner travels toward the
+  region centre, not the perpendicular width of the ring, and it
+  suits convex or near-convex regions. A result that would fold or
+  collapse is refused in plain words. Merge welds the selected
+  vertices at their centre and drops only the faces that merge
+  collapses. Subdivide splits each selected triangle into four and
+  retriangulates neighbours around the same midpoints, so no cracks
+  or T-junctions are left. Duplicate copies the selected faces inside
+  the object, moved by the Amount along X and left selected for the
+  gizmo. Separate moves the selected faces into a new object with the
+  same transform and material, standing where the faces were. Make
+  face builds a triangle from three corners, or a fan of triangles
+  from more; the corners need to make one fairly flat, convex face.
+  Join brings another object into the edited one exactly where it
+  stands, through both transforms; both objects need the same
+  material and no animation keys, and emitters cannot be joined.
+  Geometry stays honest triangles, with no vertex, face, or selection
+  cap. Surviving faces keep their UVs and seams, subdivided midpoints
+  interpolate UVs, and new walls, rings, and faces get deliberate
+  0..1 UVs. Custom stored normals do not survive a construction
+  tool: normals are recomputed from the resulting faces. Every
+  finished tool is one undo step, and an invalid selection or amount
+  says why in plain words and changes no scene data, undo step, or
+  unsaved mark.
 - Shading picker under the viewport, next to Frame: Wireframe,
   Solid, Shaded, and Matcap. Shaded is the full materials and the
   view every launch opens in. Wireframe shows each mesh's real
@@ -210,7 +244,7 @@ and the rest run.
 too big under load (a Qt test process grows about 50 MB per test and
 gets killed), so each group runs in its own process and the script
 fails if any group fails. The groups are A2/B2 (headless) and A1/C1/C2/
-C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests and MeshEditTests ride in A2. The drag
+C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b/C33a/C33b/C34a/C34b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests, MeshEditTests, ShadingModeTests, and MeshConstructionTests ride in A2. The suite holds 762 tests. The drag
 tests run as two method lists (D1/D2) for the same reason. C25
 (QtPieMenu) was retired in R2 — the wheel replaces the pie menu.
 CI runs the

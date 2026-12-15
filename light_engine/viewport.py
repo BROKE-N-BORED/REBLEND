@@ -989,6 +989,44 @@ class Viewport(QOpenGLWidget):
         self.update()
         return True
 
+    def replace_edit_mesh(self, mesh, mode, selection):
+        """Put a finished M3 tool result on the edited object.
+
+        The window works the tool out on a copy and snapshots undo
+        only once it has succeeded, so this never has to refuse a
+        half-done edit: it validates the mesh before touching the
+        scene, then swaps the geometry in one step. The revision
+        and the buffer version both move, which is what makes the
+        object buffer, the wireframe buffer, and the edit overlay
+        rebuild on the next paint (their cache keys carry both);
+        the inline mesh memo goes too. The topology is derived
+        again from the new mesh, and the selection is the tool's
+        own, filtered to elements that really exist.
+        """
+        obj = self._object_by_id(self._edit_object_id)
+        if obj is None or mode not in meshedit_mod.ELEMENT_MODES:
+            return False
+        try:
+            checked = meshfile_mod.validate_mesh(mesh)
+        except ValueError:
+            return False
+        obj["mesh_data"] = {
+            key: list(checked[key])
+            for key in ("positions", "normals", "uvs", "indices")}
+        obj["mesh_revision"] = int(obj.get("mesh_revision", 0)) + 1
+        self._mesh_buffer_versions[obj["id"]] = (
+            self._mesh_buffer_versions.get(obj["id"], 0) + 1)
+        self._inline_meshes.pop(obj["id"], None)
+        self._edit_topology = meshedit_mod.MeshTopology(obj["mesh_data"])
+        self._edit_element_mode = mode
+        self._edit_selection = self._edit_topology.valid_selection(
+            mode, selection or set())
+        self._edit_overlay_cache = None
+        self._gizmo_hover = None
+        self.edit_selection_changed.emit()
+        self.update()
+        return True
+
     def cleanup_gl(self):
         """Destroy all GL objects with the context current. Called on
         window close so shutdown is quiet."""
