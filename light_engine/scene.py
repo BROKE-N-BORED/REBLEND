@@ -13,6 +13,11 @@ Scene JSON (format v2, T6):
                    "mesh_file": "assets/....mesh.json" (mesh objects, T7;
                            geometry comes from that asset file — see
                            meshfile.py for the .mesh.json schema),
+                   "mesh_data": {positions, normals, uvs, indices}
+                           (M1 edited meshes only; authoritative over
+                           mesh_file so undo, save, and export all see
+                           the same geometry),
+                   "mesh_revision": int (M1 buffer invalidation),
                    "position": [x, y, z], "rotation": [rx, ry, rz] (degrees),
                    "scale": [sx, sy, sz],
                    "smooth_shading": true|false (default by shape, T3),
@@ -530,6 +535,18 @@ def normalize_object(raw):
     # object whose file is missing (warns, never fakes).
     if isinstance(raw.get("mesh_file"), str) and raw["mesh_file"]:
         obj["mesh_file"] = raw["mesh_file"]
+    # M1: edited geometry is scene data, not a rewritten import
+    # asset. Keeping it here is what makes whole-scene undo/redo,
+    # save/reload, and export agree. Preserve a dict as stored;
+    # the window validates it through meshfile.validate_mesh and
+    # reports corrupt data in plain words instead of crashing.
+    if isinstance(raw.get("mesh_data"), dict):
+        obj["mesh_data"] = copy.deepcopy(raw["mesh_data"])
+    if isinstance(raw.get("mesh_revision"), int) \
+            and not isinstance(raw.get("mesh_revision"), bool):
+        obj["mesh_revision"] = raw["mesh_revision"]
+    if isinstance(raw.get("mesh_source_shape"), str):
+        obj["mesh_source_shape"] = raw["mesh_source_shape"]
     # smooth_shading is additive (T3): a real bool in the file wins,
     # a missing or mistyped value keeps the shape default from
     # new_object.
@@ -651,7 +668,11 @@ def total_triangles(scene, base_path=None, mesh_counts=None):
     total = 0
     for obj in scene["objects"]:
         if obj.get("shape") == "mesh":
-            if mesh_counts is not None and obj["id"] in mesh_counts:
+            if isinstance(obj.get("mesh_data"), dict):
+                indices = obj["mesh_data"].get("indices")
+                if isinstance(indices, list):
+                    total += len(indices) // 3
+            elif mesh_counts is not None and obj["id"] in mesh_counts:
                 total += mesh_counts[obj["id"]]
             elif base_path and obj.get("mesh_file"):
                 path = obj["mesh_file"]

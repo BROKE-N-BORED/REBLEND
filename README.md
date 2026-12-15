@@ -35,6 +35,20 @@ given, the example tabletop scene opens.
   and the inspector follows the drag live. Each drag is a single
   undo step, however far it moves. Exported frames never
   include the gizmo.
+- Object / Edit buttons above the viewport switch between whole
+  objects and mesh elements; Tab toggles them. Edit mode shows
+  Vertex (1), Edge (2), and Face (3), Box select (B), Clear, and
+  Delete selected. Nothing is selected when Edit mode opens. Click
+  an element to select it, Shift-click to add or remove one, or drag
+  a box around elements; Ctrl-drag also starts a box. The same
+  Move, Rotate, and Scale gizmo transforms the selection, and X or
+  Delete removes it. Each completed drag or delete is one undo step.
+  Entering Edit mode converts a primitive to an editable triangle
+  mesh without changing its identity, transform, material, UVs, or
+  stored normals; Undo restores the primitive. An imported mesh is
+  copied into the scene for editing, so the imported file is not
+  rewritten. Edited geometry saves in the scene and is used by
+  reload and export.
 - Add panel: add a primitive or an emitter (fire preset by default).
   Inspector: collapsible sections (Object, Transform, Physics) with
   a plain-words line under every field, plus a one-line material
@@ -185,7 +199,7 @@ and the rest run.
 too big under load (a Qt test process grows about 50 MB per test and
 gets killed), so each group runs in its own process and the script
 fails if any group fails. The groups are A2/B2 (headless) and A1/C1/C2/
-C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31 (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests rides in A2. The drag
+C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests and MeshEditTests ride in A2. The drag
 tests run as two method lists (D1/D2) for the same reason. C25
 (QtPieMenu) was retired in R2 — the wheel replaces the pie menu.
 CI runs the

@@ -77,17 +77,14 @@ def _as_indices(values, vertex_count):
     return out
 
 
-def load_mesh(path):
-    """Load and validate a .mesh.json file. Returns a dict with the
-    arrays, the recorded counts, the source/imported metadata, and
-    "bounds" (min, max) computed from the vertices. The recorded
-    counts must agree with the arrays — a mismatch is corruption,
-    not something to guess around."""
-    with open(path, "r", encoding="utf-8") as fh:
-        try:
-            raw = json.load(fh)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"not valid JSON ({exc})")
+def validate_mesh(raw):
+    """Validate one mesh dict and return normalized arrays + counts.
+
+    This is the one validation path for a .mesh.json asset and for
+    M1's scene-stored edited mesh, so inline geometry cannot drift
+    into a second, weaker format. Recorded counts, when present,
+    must agree with the arrays.
+    """
     if not isinstance(raw, dict):
         raise ValueError("the file does not hold a mesh object")
     if raw.get("format") not in (None, FORMAT):
@@ -130,6 +127,18 @@ def load_mesh(path):
         "source": raw.get("source", ""),
         "imported": raw.get("imported", ""),
     }
+
+
+def load_mesh(path):
+    """Load and validate a .mesh.json file. Returns a dict with the
+    arrays, the recorded counts, the source/imported metadata, and
+    "bounds" (min, max) computed from the vertices."""
+    with open(path, "r", encoding="utf-8") as fh:
+        try:
+            raw = json.load(fh)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"not valid JSON ({exc})")
+    return validate_mesh(raw)
 
 
 def save_mesh(path, mesh, source="", imported=""):

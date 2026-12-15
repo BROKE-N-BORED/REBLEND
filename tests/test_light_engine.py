@@ -6,6 +6,7 @@ installed (they need a display; under Xvfb + xcb, QOpenGLWidget
 works — it does not under offscreen).
 """
 import base64
+import copy
 import hashlib
 import importlib.util
 import json
@@ -25,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from light_engine import animation as anim_mod  # noqa: E402
 from light_engine import geometry  # noqa: E402
+from light_engine import meshedit as meshedit_mod  # noqa: E402
 from light_engine import meshfile  # noqa: E402
 from light_engine import meshio  # noqa: E402
 from light_engine import meshio_glb  # noqa: E402
@@ -14013,17 +14015,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-tx", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-shd", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-tx-RELEASE.zip",
+            "name": "REBLEND-v0.2-shd-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-tx-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-shd-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14037,7 +14039,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-tx", with_sha=True):
+    def _release(self, tag="v0.2-shd", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14065,13 +14067,13 @@ class UpdaterTests(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as archive:
             archive.writestr("main.py", replace_main)
             archive.writestr("light_engine/__init__.py",
-                             "__version__ = \"0.2-pkl\"\n")
+                             "__version__ = \"0.2-m1\"\n")
             archive.writestr("newfile.txt", "new\n")
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-tx"):
+    def _stage(self, tmp, app=None, tag="v0.2-shd"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14095,27 +14097,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-pkl, so the updater
+        # Pinned: this tree ships as v0.2-m1, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-pkl")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-m1")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-pkl")
+        payload = _release_payload(tag="v0.2-m1")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-pkl")
+        self.assertEqual(result["latest"], "v0.2-m1")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-tx")).encode()}))
+                    _release_payload(tag="v0.2-shd")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-tx")
+        self.assertEqual(result["latest"], "v0.2-shd")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14184,10 +14186,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-tx", "assets": [
+        payload = {"tag_name": "v0.2-shd", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-tx-RELEASE.zip",
+            {"name": "REBLEND-v0.2-shd-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14266,7 +14268,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-tx")
+            self.assertEqual(pending["tag"], "v0.2-shd")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14276,7 +14278,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-tx",
+            release = {"tag": "v0.2-shd",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14298,7 +14300,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-tx",
+            release = {"tag": "v0.2-shd",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14314,7 +14316,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-tx",
+            release = {"tag": "v0.2-shd",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14332,7 +14334,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-tx",
+            release = {"tag": "v0.2-shd",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14352,12 +14354,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-tx")
+            self.assertEqual(result["tag"], "v0.2-shd")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-tx",
+            self.assertIn("v0.2-shd",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14400,7 +14402,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-tx", "sha256": digest,
+                {"tag": "v0.2-shd", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14419,7 +14421,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-tx", "sha256": digest,
+                {"tag": "v0.2-shd", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14444,7 +14446,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-tx", "sha256": digest,
+                {"tag": "v0.2-shd", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14470,7 +14472,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-tx"}))
+                json.dumps({"tag": "v0.2-shd"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14584,7 +14586,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-tx", with_sha=True):
+    def _release(self, tag="v0.2-shd", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14634,15 +14636,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-pkl",
-                    "release": self._release(tag="v0.2-pkl")}
+            return {"state": "current", "latest": "v0.2-m1",
+                    "release": self._release(tag="v0.2-m1")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-pkl", self._infos[0][1])
+        self.assertIn("v0.2-m1", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14662,8 +14664,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-pkl",
-                    "release": self._release(tag="v0.2-pkl")}
+            return {"state": "current", "latest": "v0.2-m1",
+                    "release": self._release(tag="v0.2-m1")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14692,14 +14694,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-tx",
+            return {"state": "newer", "latest": "v0.2-shd",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-tx", self._questions[0][1])
+        self.assertIn("v0.2-shd", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14710,7 +14712,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-tx",
+            return {"state": "newer", "latest": "v0.2-shd",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14818,7 +14820,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-tx")
+            self.assertEqual(pending["tag"], "v0.2-shd")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14830,7 +14832,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-pkl",
+            return {"state": "current", "latest": "v0.2-m1",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -15595,14 +15597,14 @@ class PackTests(unittest.TestCase):
 
     def test_requirement_status(self):
         status, _msg = packs_mod.requirement_status(
-            ">=0.2", "0.2-pkl")
+            ">=0.2", "0.2-m1")
         self.assertEqual(status, "ok")
         status, message = packs_mod.requirement_status(
-            ">=9.9", "0.2-pkl")
+            ">=9.9", "0.2-m1")
         self.assertEqual(status, "refused")
         self.assertIn("9.9", message)
         status, _msg = packs_mod.requirement_status(
-            "banana", "0.2-pkl")
+            "banana", "0.2-m1")
         self.assertEqual(status, "warning")
 
 
@@ -15792,6 +15794,509 @@ class QtPackTests(unittest.TestCase):
         self.assertIn("9.9", error)
         window.close()
 
+
+
+def _m1_box_mesh():
+    soup = geometry.tessellate("box", {"size": [100.0, 80.0, 60.0]})
+    return {"positions": list(soup["positions"]),
+            "normals": list(soup["normals"]),
+            "uvs": list(soup["uvs"]),
+            "indices": list(range(len(soup["positions"]) // 3))}
+
+
+class MeshEditTests(unittest.TestCase):
+    """M1 headless topology: split render vertices, honest
+    triangles, picking, deletion, inline scene storage, export."""
+
+    def test_box_topology_groups_split_render_vertices(self):
+        mesh = _m1_box_mesh()
+        topology = meshedit_mod.MeshTopology(mesh)
+        self.assertEqual(len(mesh["positions"]) // 3, 36)
+        self.assertEqual(topology.vertex_count, 8)
+        self.assertEqual(topology.edge_count, 18)
+        self.assertEqual(topology.face_count, 12)
+        self.assertTrue(all(len(face) == 3 for face in topology.faces))
+
+    def test_move_vertex_writes_every_split_copy_and_keeps_uvs(self):
+        mesh = _m1_box_mesh()
+        uvs = list(mesh["uvs"])
+        topology = meshedit_mod.MeshTopology(mesh)
+        topology.set_vertex_positions(mesh, {0: (-70.0, -55.0, -40.0)})
+        for render in topology.vertex_render_indices[0]:
+            self.assertEqual(mesh["positions"][render * 3:render * 3 + 3],
+                             [-70.0, -55.0, -40.0])
+        self.assertEqual(mesh["uvs"], uvs)
+        for base in range(0, len(mesh["normals"]), 3):
+            self.assertAlmostEqual(
+                math.sqrt(sum(v * v for v in mesh["normals"][base:base + 3])),
+                1.0, places=6)
+
+    def test_nearby_distinct_vertices_are_not_merged(self):
+        mesh = {"positions": [0, 0, 0, 10, 0, 0, 0, 10, 0,
+                              0.001, 0, 0, 0, 10, 0, 10, 10, 0],
+                "normals": [0, 0, 1] * 6,
+                "uvs": [0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 1, 1],
+                "indices": [0, 1, 2, 3, 4, 5]}
+        topology = meshedit_mod.MeshTopology(mesh)
+        self.assertEqual(topology.vertex_count, 5)
+        self.assertEqual(topology.face_count, 2)
+
+    def test_screen_picking_vertex_edge_face(self):
+        mesh = {"positions": [0, 0, 0, 10, 0, 0, 0, 10, 0],
+                "normals": [0, 0, 1] * 3,
+                "uvs": [0, 0, 1, 0, 0, 1], "indices": [0, 1, 2]}
+        topology = meshedit_mod.MeshTopology(mesh)
+        projected = [(10.0, 10.0, 0.5), (110.0, 10.0, 0.5),
+                     (10.0, 110.0, 0.5)]
+        self.assertEqual(meshedit_mod.pick_element(
+            topology, projected, "vertex", 12, 9), 0)
+        self.assertEqual(meshedit_mod.pick_element(
+            topology, projected, "edge", 60, 12), 0)
+        self.assertEqual(meshedit_mod.pick_element(
+            topology, projected, "face", 30, 30), 0)
+        self.assertIsNone(meshedit_mod.pick_element(
+            topology, projected, "face", 100, 100))
+
+    def test_box_selection_uses_element_representatives(self):
+        mesh = _m1_box_mesh()
+        topology = meshedit_mod.MeshTopology(mesh)
+        projected = [(float(i * 20), 10.0, 0.5) for i in range(8)]
+        self.assertEqual(meshedit_mod.box_select(
+            topology, projected, "vertex", 15, 0, 65, 20), {1, 2, 3})
+        self.assertTrue(meshedit_mod.box_select(
+            topology, projected, "edge", 0, 0, 200, 20))
+        self.assertEqual(len(meshedit_mod.box_select(
+            topology, projected, "face", 0, 0, 200, 20)), 12)
+
+    def test_delete_vertex_edge_and_face(self):
+        mesh = _m1_box_mesh()
+        topology = meshedit_mod.MeshTopology(mesh)
+        face = topology.delete_selection(mesh, "face", {0})
+        self.assertEqual(len(face["indices"]) // 3, 11)
+        edge = topology.delete_selection(mesh, "edge", {0})
+        self.assertLess(len(edge["indices"]) // 3, 12)
+        vertex = topology.delete_selection(mesh, "vertex", {0})
+        self.assertLess(len(vertex["indices"]) // 3, 12)
+        for result in (face, edge, vertex):
+            meshfile.validate_mesh(result)
+            self.assertTrue(all(0 <= i < len(result["positions"]) // 3
+                                for i in result["indices"]))
+
+    def test_invalid_and_empty_operations_are_harmless(self):
+        mesh = _m1_box_mesh()
+        topology = meshedit_mod.MeshTopology(mesh)
+        self.assertEqual(topology.valid_selection("vertex", {-1, 99}), set())
+        self.assertIsNone(topology.delete_selection(mesh, "face", set()))
+        self.assertIsNone(topology.delete_selection(mesh, "face", {99}))
+        with self.assertRaises(ValueError):
+            topology.count("corner")
+
+    def test_inline_scene_round_trip_and_exports_keep_uvs(self):
+        scene = scene_mod.new_scene()
+        obj = scene_mod.new_object("mesh", name="Edited")
+        obj["mesh_data"] = _m1_box_mesh()
+        obj["mesh_data"]["positions"][0] = -73.5
+        obj["mesh_revision"] = 4
+        obj["mesh_source_shape"] = "box"
+        scene["objects"] = [obj]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "scene.json")
+            scene_mod.save_scene(scene, path)
+            loaded = scene_mod.load_scene(path)["objects"][0]
+            self.assertEqual(loaded["mesh_data"], obj["mesh_data"])
+            self.assertEqual(loaded["mesh_revision"], 4)
+            obj_items, obj_report = meshio_obj.plan_export([loaded])
+            glb_items, glb_report = meshio_glb.plan_export([loaded])
+            self.assertEqual(obj_report["triangles"], 12)
+            self.assertEqual(glb_report["triangles"], 12)
+            self.assertIn(-73.5, obj_items[0][1]["positions"])
+            self.assertEqual(glb_items[0][1]["uvs"], obj["mesh_data"]["uvs"])
+            self.assertEqual(meshio_obj.export_obj(
+                [loaded], os.path.join(tmp, "edited.obj"),
+                scale=1.0)["objects"], 1)
+            self.assertEqual(meshio_glb.export_glb(
+                [loaded], os.path.join(tmp, "edited.glb"),
+                scale=1.0)["objects"], 1)
+
+    def test_corrupt_inline_export_warns_in_plain_words(self):
+        obj = scene_mod.new_object("mesh", name="Broken")
+        obj["mesh_data"] = {"positions": [0, 0], "normals": [],
+                            "uvs": [], "indices": []}
+        for plan in (meshio_obj.plan_export, meshio_glb.plan_export):
+            items, report = plan([obj])
+            self.assertEqual(items, [])
+            self.assertIn("Edited mesh could not be read",
+                          report["warnings"][0])
+            self.assertIn("Broken", report["warnings"][0])
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtMeshEditTests(unittest.TestCase):
+    """M1 GUI: conversion, real viewport clicks, box selection,
+    gizmo transforms, undo/redo, imports, and tolerant failures."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = QtWidgets.QApplication.instance()
+        if cls._app is None:
+            cls._app = QtWidgets.QApplication([])
+        from light_engine.window import MainWindow
+        cls.MainWindow = MainWindow
+
+    def _pump(self, rounds=8):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(rounds):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(25)
+
+    def _window(self, obj=None, scene_path=None):
+        scene = scene_mod.new_scene()
+        if obj is None:
+            obj = scene_mod.new_object(
+                "box", name="Crate", params={"size": [100.0, 80.0, 60.0]})
+            obj["id"] = "crate"
+        scene["objects"] = [obj]
+        window = self.MainWindow(scene=scene, scene_path=scene_path)
+        window.resize(1366, 768)
+        window.show()
+        self._pump()
+        if scene_mod.find_object(window.scene, obj["id"]) is not None:
+            window._select(obj["id"])
+        vp = window._viewport
+        vp.target = tuple(obj.get("position", [0, 0, 0]))
+        vp.distance = 520.0
+        vp.azimuth = -126.0
+        vp.elevation = 29.0
+        self._pump(4)
+        return window
+
+    def _enter(self, window):
+        self.assertTrue(window._enter_edit_mode())
+        window._viewport.distance = 520.0
+        self._pump(4)
+        return window._viewport
+
+    def _clickable(self, vp, exclude=()):
+        from PySide6 import QtCore
+        topology = vp.edit_topology()
+        projected = vp.project_edit_vertices()
+        for i in range(topology.count(vp.edit_element_mode)):
+            if i in exclude:
+                continue
+            points = [projected[v] for v in topology.element_vertices(
+                vp.edit_element_mode, i)]
+            if any(point is None for point in points):
+                continue
+            x = sum(p[0] for p in points) / len(points)
+            y = sum(p[1] for p in points) / len(points)
+            point = QtCore.QPoint(int(round(x)), int(round(y)))
+            if vp.pick_edit_element(point.x(), point.y()) == i \
+                    and vp.pick_gizmo(point.x(), point.y()) is None:
+                return i, point
+        self.fail(f"no clickable {vp.edit_element_mode}")
+
+    def _click(self, vp, point, shift=False):
+        from PySide6 import QtCore
+        from PySide6.QtTest import QTest
+        QTest.mouseClick(
+            vp, QtCore.Qt.LeftButton,
+            QtCore.Qt.ShiftModifier if shift else QtCore.Qt.NoModifier,
+            point, 30)
+        self._pump(3)
+
+    def _screen(self, vp, world):
+        from PySide6 import QtCore, QtGui
+        proj, view = vp._matrices()
+        mapped = (proj * view).map(QtGui.QVector3D(*world))
+        return QtCore.QPoint(
+            int(round((mapped.x() + 1) / 2 * vp.width())),
+            int(round((1 - mapped.y()) / 2 * vp.height())))
+
+    def _handle(self, vp, mode, axis):
+        from light_engine.geometry import _gizmo_axis_frame, gizmo_size
+        from light_engine.viewport import GIZMO_SCALE_CUBE_CENTER
+        center, size = vp._gizmo_center(), gizmo_size(vp.distance)
+        u, p, q = _gizmo_axis_frame(axis)
+        if mode == "rotate":
+            return tuple(center[i] + size * (p[i] + q[i]) / math.sqrt(2)
+                         for i in range(3))
+        at = 0.5 if mode == "move" else GIZMO_SCALE_CUBE_CENTER
+        return tuple(center[i] + at * size * u[i] for i in range(3))
+
+    def _press_handle(self, window, mode, axis):
+        from PySide6 import QtCore
+        from PySide6.QtTest import QTest
+        vp = window._viewport
+        window._set_gizmo_mode(mode)
+        self._pump(3)
+        point = self._screen(vp, self._handle(vp, mode, axis))
+        QTest.mousePress(vp, QtCore.Qt.LeftButton,
+                         QtCore.Qt.NoModifier, point, 30)
+        self._pump(3)
+        self.assertIsNotNone(vp._gizmo_drag)
+        return point
+
+    def _release(self, vp, point):
+        from PySide6 import QtCore
+        from PySide6.QtTest import QTest
+        QTest.mouseRelease(vp, QtCore.Qt.LeftButton,
+                           QtCore.Qt.NoModifier, point, 30)
+        self._pump(3)
+
+    def test_primitive_conversion_identity_and_undo(self):
+        obj = scene_mod.new_object(
+            "box", name="Crate", params={"size": [100.0, 80.0, 60.0]},
+            material={"base_color": "#336699", "roughness": 0.31})
+        obj.update({"id": "crate", "position": [10.0, 20.0, 30.0],
+                    "rotation": [5.0, 10.0, 15.0],
+                    "scale": [1.2, 0.8, 1.5]})
+        before = copy.deepcopy(obj)
+        soup = geometry.tessellate("box", obj["params"])
+        window = self._window(obj)
+        vp = self._enter(window)
+        edited = scene_mod.find_object(window.scene, "crate")
+        self.assertEqual(edited["shape"], "mesh")
+        self.assertEqual(edited["mesh_source_shape"], "box")
+        for key in ("id", "name", "params", "position", "rotation",
+                    "scale", "material", "smooth_shading"):
+            self.assertEqual(edited[key], before[key])
+        self.assertEqual(edited["mesh_data"]["positions"], soup["positions"])
+        self.assertEqual(edited["mesh_data"]["normals"], soup["normals"])
+        self.assertEqual(edited["mesh_data"]["uvs"], soup["uvs"])
+        self.assertEqual(vp.edit_selection, set())
+        self.assertTrue(window._edit_row.isVisible())
+        self.assertEqual(window._edit_status.text(), "Nothing selected")
+        self.assertEqual(len(window._undo_stack), 1)
+        window.undo()
+        self.assertFalse(vp.edit_mode)
+        self.assertEqual(scene_mod.find_object(window.scene, "crate"), before)
+        window.redo()
+        self.assertEqual(scene_mod.find_object(
+            window.scene, "crate")["shape"], "mesh")
+        window.close()
+
+    def test_click_vertex_edge_face_and_shift_multi_select(self):
+        window = self._window()
+        vp = self._enter(window)
+        first, point = self._clickable(vp)
+        self._click(vp, point)
+        self.assertEqual(vp.edit_selection, {first})
+        second, point = self._clickable(vp, exclude={first})
+        self._click(vp, point, shift=True)
+        self.assertEqual(vp.edit_selection, {first, second})
+        window._set_element_mode("edge")
+        edge, point = self._clickable(vp)
+        self._click(vp, point)
+        self.assertEqual(vp.edit_selection, {edge})
+        window._set_element_mode("face")
+        face, point = self._clickable(vp)
+        self._click(vp, point)
+        self.assertEqual(vp.edit_selection, {face})
+        window.close()
+
+    def test_box_select_clear_shortcuts_exit_reenter(self):
+        from PySide6 import QtCore, QtWidgets
+        from PySide6.QtTest import QTest
+        window = self._window()
+        vp = self._enter(window)
+        window._box_select_btn.click()
+        QTest.mousePress(vp, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                         QtCore.QPoint(2, 2), 30)
+        QTest.mouseMove(vp, QtCore.QPoint(vp.width() - 2,
+                                          vp.height() - 2), 30)
+        QTest.mouseRelease(vp, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                           QtCore.QPoint(vp.width() - 2,
+                                         vp.height() - 2), 30)
+        self._pump(3)
+        self.assertEqual(vp.edit_selection, set(range(8)))
+        clear = next(b for b in window.findChildren(QtWidgets.QPushButton)
+                     if b.text() == "Clear")
+        clear.click()
+        self.assertEqual(vp.edit_selection, set())
+        window.activateWindow()
+        vp.setFocus()
+        self._pump(3)
+        QTest.keyClick(vp, QtCore.Qt.Key_2)
+        self.assertEqual(vp.edit_element_mode, "edge")
+        QTest.keyClick(vp, QtCore.Qt.Key_3)
+        self.assertEqual(vp.edit_element_mode, "face")
+        QTest.keyClick(vp, QtCore.Qt.Key_1)
+        self.assertEqual(vp.edit_element_mode, "vertex")
+        QTest.keyClick(vp, QtCore.Qt.Key_Tab)
+        self.assertFalse(vp.edit_mode)
+        QTest.keyClick(vp, QtCore.Qt.Key_Tab)
+        self.assertTrue(vp.edit_mode)
+        self.assertEqual(vp.edit_selection, set())
+        window.close()
+
+    def test_transforms_under_rotated_scaled_object_and_undo(self):
+        from PySide6 import QtCore
+        from PySide6.QtTest import QTest
+        obj = scene_mod.new_object(
+            "box", name="Crate", params={"size": [100.0, 80.0, 60.0]})
+        obj.update({"id": "crate", "position": [20.0, -10.0, 30.0],
+                    "rotation": [20.0, 30.0, 40.0],
+                    "scale": [2.0, 0.5, 1.5]})
+        window = self._window(obj)
+        vp = self._enter(window)
+        vp.set_edit_selection({0})
+        model = vp._model_matrix(scene_mod.find_object(window.scene, "crate"))
+        start_local = vp.edit_topology().vertex_positions[0]
+        start_world = geometry.apply_matrix(model, start_local)
+        start_mesh = copy.deepcopy(scene_mod.find_object(
+            window.scene, "crate")["mesh_data"])
+        depth = len(window._undo_stack)
+        point = self._press_handle(window, "move", "x")
+        grab = vp._gizmo_drag["grab_point"]
+        target = self._screen(vp, (grab[0] + 35.0, grab[1], grab[2]))
+        QTest.mouseMove(vp, target, 30)
+        QTest.mouseMove(vp, target, 30)
+        self._release(vp, target)
+        moved_world = geometry.apply_matrix(
+            model, vp.edit_topology().vertex_positions[0])
+        self.assertNotAlmostEqual(moved_world[0], start_world[0], places=3)
+        self.assertAlmostEqual(moved_world[1], start_world[1], places=6)
+        self.assertAlmostEqual(moved_world[2], start_world[2], places=6)
+        self.assertEqual(len(window._undo_stack), depth + 1)
+        moved_mesh = copy.deepcopy(scene_mod.find_object(
+            window.scene, "crate")["mesh_data"])
+        window.undo()
+        self.assertTrue(vp.edit_mode)
+        self.assertEqual(scene_mod.find_object(
+            window.scene, "crate")["mesh_data"], start_mesh)
+        window.redo()
+        self.assertEqual(scene_mod.find_object(
+            window.scene, "crate")["mesh_data"], moved_mesh)
+
+        vp.set_edit_selection({0, 6})
+        center = vp._gizmo_center()
+        before = [geometry.apply_matrix(model, vp.edit_topology(
+        ).vertex_positions[v]) for v in (0, 6)]
+        point = self._press_handle(window, "rotate", "z")
+        vp._apply_edit_drag("rotate", "z", 35.0)
+        self._release(vp, point)
+        after = [geometry.apply_matrix(model, vp.edit_topology(
+        ).vertex_positions[v]) for v in (0, 6)]
+        for old, new in zip(before, after):
+            self.assertAlmostEqual(old[2], new[2], places=6)
+            self.assertAlmostEqual(
+                math.hypot(old[0] - center[0], old[1] - center[1]),
+                math.hypot(new[0] - center[0], new[1] - center[1]),
+                places=6)
+
+        center = vp._gizmo_center()
+        before = [geometry.apply_matrix(model, vp.edit_topology(
+        ).vertex_positions[v]) for v in (0, 6)]
+        point = self._press_handle(window, "scale", "x")
+        vp._apply_edit_drag("scale", "x", 1.7)
+        self._release(vp, point)
+        after = [geometry.apply_matrix(model, vp.edit_topology(
+        ).vertex_positions[v]) for v in (0, 6)]
+        for old, new in zip(before, after):
+            self.assertAlmostEqual(new[0] - center[0],
+                                   (old[0] - center[0]) * 1.7, places=6)
+            self.assertAlmostEqual(new[1], old[1], places=6)
+            self.assertAlmostEqual(new[2], old[2], places=6)
+
+        depth = len(window._undo_stack)
+        point = self._press_handle(window, "move", "x")
+        vp._apply_edit_drag("move", "x", 10.0)
+        vp._apply_edit_drag("move", "x", 0.0)
+        self._release(vp, point)
+        self.assertEqual(len(window._undo_stack), depth)
+        window.close()
+
+    def test_delete_one_undo_step_and_redo(self):
+        window = self._window()
+        vp = self._enter(window)
+        window._set_element_mode("face")
+        vp.set_edit_selection({0, 1})
+        before = copy.deepcopy(scene_mod.find_object(
+            window.scene, "crate")["mesh_data"])
+        depth = len(window._undo_stack)
+        self.assertTrue(window._delete_edit_selection())
+        self.assertEqual(len(window._undo_stack), depth + 1)
+        self.assertEqual(vp.edit_topology().face_count, 10)
+        deleted = copy.deepcopy(scene_mod.find_object(
+            window.scene, "crate")["mesh_data"])
+        window.undo()
+        self.assertEqual(scene_mod.find_object(
+            window.scene, "crate")["mesh_data"], before)
+        window.redo()
+        self.assertEqual(scene_mod.find_object(
+            window.scene, "crate")["mesh_data"], deleted)
+        window.close()
+
+    def test_imported_mesh_edit_save_reload_original_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp) / "assets"
+            assets.mkdir()
+            asset = assets / "crate.mesh.json"
+            meshfile.save_mesh(str(asset), _m1_box_mesh(), source="crate.obj")
+            original = asset.read_bytes()
+            obj = scene_mod.new_object("mesh", name="Imported")
+            obj.update({"id": "imported",
+                        "mesh_file": "assets/crate.mesh.json"})
+            scene_path = str(Path(tmp) / "scene.json")
+            window = self._window(obj, scene_path=scene_path)
+            vp = self._enter(window)
+            self.assertEqual(vp.edit_topology().vertex_count, 8)
+            vp.set_edit_selection({0})
+            point = self._press_handle(window, "move", "z")
+            vp._apply_edit_drag("move", "z", 25.0)
+            self._release(vp, point)
+            edited = copy.deepcopy(scene_mod.find_object(
+                window.scene, "imported")["mesh_data"])
+            scene_mod.save_scene(window.scene, scene_path)
+            loaded = scene_mod.load_scene(scene_path)
+            self.assertEqual(scene_mod.find_object(
+                loaded, "imported")["mesh_data"], edited)
+            self.assertEqual(asset.read_bytes(), original)
+            window.close()
+
+    def test_overlay_draws_selection(self):
+        window = self._window()
+        vp = self._enter(window)
+        vp.set_edit_selection({0, 6})
+        self._pump(8)
+        image = vp.grabFramebuffer()
+        orange = 0
+        for y in range(image.height()):
+            for x in range(image.width()):
+                color = image.pixelColor(x, y)
+                if color.red() > 200 and 80 < color.green() < 190 \
+                        and color.blue() < 90:
+                    orange += 1
+        self.assertGreater(orange, 20)
+        window.close()
+
+    def test_corrupt_missing_emitter_and_no_selection_harmless(self):
+        broken = scene_mod.new_object("mesh", name="Broken")
+        broken.update({"id": "broken", "mesh_data": {
+            "positions": [0, 0], "normals": [], "uvs": [], "indices": []}})
+        window = self._window(broken)
+        self.assertEqual(window.scene["objects"], [])
+        self.assertIn("Edited mesh could not be read",
+                      window.statusBar().currentMessage())
+        self.assertFalse(window._enter_edit_mode())
+        window.close()
+
+        emitter = scene_mod.new_emitter(name="Sparks")
+        emitter["id"] = "sparks"
+        window = self._window(emitter)
+        self.assertFalse(window._enter_edit_mode())
+        self.assertIn("Emitters", window.statusBar().currentMessage())
+        window.close()
+
+        window = self._window()
+        vp = self._enter(window)
+        depth = len(window._undo_stack)
+        self.assertFalse(window._delete_edit_selection())
+        vp.set_edit_selection({-1, 99})
+        self.assertEqual(vp.edit_selection, set())
+        self.assertEqual(len(window._undo_stack), depth)
+        window.close()
 
 if __name__ == "__main__":
     unittest.main()

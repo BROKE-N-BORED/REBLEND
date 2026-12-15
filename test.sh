@@ -44,16 +44,20 @@ run "A2 headless" \
   test_light_engine.MaterialParamsTests \
   test_light_engine.MaterialLayoutsTests \
   test_light_engine.MaterialWearTests \
-  test_light_engine.UpdaterTests test_light_engine.PackTests
+  test_light_engine.UpdaterTests test_light_engine.PackTests \
+  test_light_engine.MeshEditTests
 run "B2 headless" \
   test_light_engine.ObjImportTests test_light_engine.GlbImportTests \
   test_light_engine.ObjExportTests test_light_engine.GlbExportTests \
   test_light_engine.GizmoGeometryTests test_light_engine.GizmoPickTests
 if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
-  run "A1 Qt" \
-    test_light_engine.QtViewportTests test_light_engine.QtMeshTests \
-    test_light_engine.QtGlbImportTests test_light_engine.QtGlbExportTests \
-    test_light_engine.QtGizmoUndoTests
+  # A1 runs one class per process: together its 52 Qt tests OOM-kill
+  # under load (proven 2026-12-14, killed on the last test).
+  run "A1 QtViewport" test_light_engine.QtViewportTests
+  run "A1 QtMesh" test_light_engine.QtMeshTests
+  run "A1 QtGlbImport" test_light_engine.QtGlbImportTests
+  run "A1 QtGlbExport" test_light_engine.QtGlbExportTests
+  run "A1 QtGizmoUndo" test_light_engine.QtGizmoUndoTests
   run "C1 QtObjImport" test_light_engine.QtObjImportTests
   run "C2 QtObjExport" test_light_engine.QtObjExportTests
   run "C3 QtGizmo" test_light_engine.QtGizmoTests
@@ -116,6 +120,16 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
   run "C29 QtUpdater" test_light_engine.QtUpdaterTests
   run "C30 QtWheel" test_light_engine.QtWheelTests
   run "C31 QtPack" test_light_engine.QtPackTests
+  run "C32a QtMeshEdit first 4" \
+    test_light_engine.QtMeshEditTests.test_primitive_conversion_identity_and_undo \
+    test_light_engine.QtMeshEditTests.test_click_vertex_edge_face_and_shift_multi_select \
+    test_light_engine.QtMeshEditTests.test_box_select_clear_shortcuts_exit_reenter \
+    test_light_engine.QtMeshEditTests.test_transforms_under_rotated_scaled_object_and_undo
+  run "C32b QtMeshEdit remaining 4" \
+    test_light_engine.QtMeshEditTests.test_delete_one_undo_step_and_redo \
+    test_light_engine.QtMeshEditTests.test_imported_mesh_edit_save_reload_original_unchanged \
+    test_light_engine.QtMeshEditTests.test_overlay_draws_selection \
+    test_light_engine.QtMeshEditTests.test_corrupt_missing_emitter_and_no_selection_harmless
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

@@ -885,6 +885,16 @@ def _object_mesh(obj, base_path):
     warning naming the file); the caller skips it, never fakes it."""
     name = obj.get("name") or obj.get("id", "object")
     if obj.get("shape") == "mesh":
+        if isinstance(obj.get("mesh_data"), dict):
+            try:
+                mesh = meshfile_mod.validate_mesh(obj["mesh_data"])
+            except ValueError as exc:
+                return None, (f"Edited mesh could not be read ({exc}), "
+                              f"so object '{name}' was skipped.")
+            return {"positions": mesh["positions"],
+                    "normals": mesh["normals"], "uvs": mesh["uvs"],
+                    "indices": mesh["indices"],
+                    "tri_count": len(mesh["indices"]) // 3}, None
         mesh_file = obj.get("mesh_file")
         if not mesh_file:
             return None, (f"Mesh object '{name}' has no mesh file, "

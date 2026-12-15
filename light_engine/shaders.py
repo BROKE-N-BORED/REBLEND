@@ -564,22 +564,25 @@ layout(location = 1) in vec3 aColor;
 uniform mat4 uModel;
 uniform mat4 uView;
 uniform mat4 uProj;
+uniform float uPointSize;
 
 out vec3 vColor;
 
 void main() {
     vColor = aColor;
+    gl_PointSize = uPointSize;
     gl_Position = uProj * uView * uModel * vec4(aPos, 1.0);
 }
 """
 
 LINES_FRAG = """#version 330 core
 in vec3 vColor;
+uniform float uAlpha;
 
 out vec4 FragColor;
 
 void main() {
-    FragColor = vec4(vColor, 1.0);
+    FragColor = vec4(vColor, uAlpha);
 }
 """
 

@@ -373,6 +373,13 @@ def _object_soup(obj, base_path):
     skips it, never fakes it."""
     name = obj.get("name") or obj.get("id", "object")
     if obj.get("shape") == "mesh":
+        if isinstance(obj.get("mesh_data"), dict):
+            try:
+                return _deindex(meshfile_mod.validate_mesh(
+                    obj["mesh_data"])), None
+            except ValueError as exc:
+                return None, (f"Edited mesh could not be read ({exc}), "
+                              f"so object '{name}' was skipped.")
         mesh_file = obj.get("mesh_file")
         if not mesh_file:
             return None, (f"Mesh object '{name}' has no mesh file, "

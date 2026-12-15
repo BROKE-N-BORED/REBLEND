@@ -52,6 +52,7 @@ Units are cm, z-up.
 from __future__ import annotations
 
 import contextlib
+import copy
 import math
 import os
 import time
@@ -68,6 +69,7 @@ import shiboken6
 
 from . import animation as anim_mod
 from . import meshfile as meshfile_mod
+from . import meshedit as meshedit_mod
 from . import particles as particles_mod
 from . import shaders as shader_mod
 from . import style as style_mod
@@ -325,6 +327,9 @@ class Viewport(QOpenGLWidget):
     # The window updates its FPS readout from frame_stats(); no
     # payload — the numbers live on the viewport.
     frame_stats_changed = QtCore.Signal()
+    # M1: element selection or edit controls changed; the window
+    # refreshes its plain-words selection label and buttons.
+    edit_selection_changed = QtCore.Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -353,6 +358,11 @@ class Viewport(QOpenGLWidget):
         # a paint never crashes on a mesh, it just skips the object).
         self._mesh_assets = {}
         self._mesh_paths = {}
+        # M1 inline edited meshes: object id -> (revision, buffer
+        # version, validated mesh). The scene dict remains the
+        # authority; this only avoids validating arrays every paint.
+        self._inline_meshes = {}
+        self._mesh_buffer_versions = {}
         self._programs = {}  # name -> QOpenGLShaderProgram
         self._shader_error = None  # plain message if init failed, else None
         self._shader_error_shown = False
@@ -471,6 +481,18 @@ class Viewport(QOpenGLWidget):
         self._drag_button = None
         self._drag_pos = None
         self._press_pos = None
+        # M1 edit session. Selection is session state, never scene
+        # data, and entering Edit mode always starts with nothing
+        # selected unless undo/redo is restoring a live session.
+        self._edit_object_id = None
+        self._edit_topology = None
+        self._edit_element_mode = "vertex"
+        self._edit_selection = set()
+        self._box_select_enabled = False
+        self._box_drag_start = None
+        self._box_drag_current = None
+        self._box_drag_add = False
+        self._edit_overlay_cache = None
 
     # -- scene ----------------------------------------------------------
     def set_scene(self, scene, base_path=None):
@@ -480,6 +502,16 @@ class Viewport(QOpenGLWidget):
         self.selected_id = None
         self._mesh_assets = {}
         self._mesh_paths = {}
+        self._inline_meshes = {}
+        self._mesh_buffer_versions = {}
+        self._edit_object_id = None
+        self._edit_topology = None
+        self._edit_selection = set()
+        self._edit_element_mode = "vertex"
+        self._box_select_enabled = False
+        self._box_drag_start = None
+        self._box_drag_current = None
+        self._edit_overlay_cache = None
         # A new scene invalidates a preview (UI12): the previewed
         # object belongs to the old scene.
         self._material_preview = None
@@ -506,12 +538,24 @@ class Viewport(QOpenGLWidget):
         if obj.get("shape") != "mesh":
             return None
         obj_id = obj["id"]
+        if isinstance(obj.get("mesh_data"), dict):
+            revision = obj.get("mesh_revision", 0)
+            version = self._mesh_buffer_versions.get(obj_id, 0)
+            cached = self._inline_meshes.get(obj_id)
+            if cached is not None and cached[:2] == (revision, version):
+                return cached[2]
+            try:
+                mesh = meshfile_mod.validate_mesh(obj["mesh_data"])
+            except ValueError:
+                return None
+            self._inline_meshes[obj_id] = (revision, version, mesh)
+            return mesh
         if obj_id in self._mesh_paths:
             path = self._mesh_paths[obj_id]
             return self._mesh_assets.get(path) if path else None
         mesh_file = obj.get("mesh_file")
         path = None
-        if mesh_file and self._base_path:
+        if mesh_file and (self._base_path or os.path.isabs(mesh_file)):
             path = mesh_file if os.path.isabs(mesh_file) \
                 else os.path.join(self._base_path, mesh_file)
             try:
@@ -614,6 +658,11 @@ class Viewport(QOpenGLWidget):
         if obj is None:
             return None
         model = self._model_matrix(obj)
+        if self._edit_object_id == obj["id"] \
+                and self._edit_topology is not None:
+            center = self._edit_topology.selection_center(
+                self._edit_element_mode, self._edit_selection)
+            return None if center is None else apply_matrix(model, center)
         return (model[0][3], model[1][3], model[2][3])
 
     def _destroy_entry(self, entry):
@@ -661,6 +710,8 @@ class Viewport(QOpenGLWidget):
             self._destroy_entry(self._vbos.pop(oid))
             self._indexed.discard(oid)
             self._mesh_paths.pop(oid, None)
+            self._inline_meshes.pop(oid, None)
+            self._mesh_buffer_versions.pop(oid, None)
 
     def _is_indexed(self, obj):
         """True when the object draws through the indexed path: mesh
@@ -688,6 +739,195 @@ class Viewport(QOpenGLWidget):
         else:
             self._indexed.discard(object_id)
         self.update()
+
+    # -- mesh edit mode (M1) -------------------------------------------
+    def _object_by_id(self, object_id):
+        if not self._scene or not object_id:
+            return None
+        return next((o for o in self._scene["objects"]
+                     if o["id"] == object_id), None)
+
+    @property
+    def edit_mode(self):
+        return self._edit_object_id is not None
+
+    @property
+    def edit_object_id(self):
+        return self._edit_object_id
+
+    @property
+    def edit_element_mode(self):
+        return self._edit_element_mode
+
+    @property
+    def edit_selection(self):
+        return set(self._edit_selection)
+
+    @property
+    def box_select_enabled(self):
+        return self._box_select_enabled
+
+    def edit_topology(self):
+        return self._edit_topology
+
+    def enter_edit_mode(self, object_id, element_mode="vertex",
+                        selection=None):
+        """Enter Edit mode for an object that already has scene mesh
+        data. The window owns explicit primitive/import conversion;
+        the viewport never silently changes scene data here."""
+        obj = self._object_by_id(object_id)
+        if obj is None or not isinstance(obj.get("mesh_data"), dict):
+            return False
+        try:
+            meshfile_mod.validate_mesh(obj["mesh_data"])
+        except ValueError:
+            return False
+        if element_mode not in meshedit_mod.ELEMENT_MODES:
+            raise ValueError(f"unknown element mode: {element_mode!r}")
+        self._edit_object_id = object_id
+        self.selected_id = object_id
+        self._edit_topology = meshedit_mod.MeshTopology(obj["mesh_data"])
+        self._edit_element_mode = element_mode
+        self._edit_selection = self._edit_topology.valid_selection(
+            element_mode, selection or set())
+        self._box_select_enabled = False
+        self._box_drag_start = None
+        self._box_drag_current = None
+        self._edit_overlay_cache = None
+        self._gizmo_hover = None
+        self.edit_selection_changed.emit()
+        self.update()
+        return True
+
+    def exit_edit_mode(self):
+        if self._edit_object_id is None:
+            return
+        self._edit_object_id = None
+        self._edit_topology = None
+        self._edit_selection = set()
+        self._box_select_enabled = False
+        self._box_drag_start = None
+        self._box_drag_current = None
+        self._edit_overlay_cache = None
+        self._gizmo_hover = None
+        self.edit_selection_changed.emit()
+        self.update()
+
+    def set_edit_element_mode(self, mode):
+        if mode not in meshedit_mod.ELEMENT_MODES:
+            raise ValueError(f"unknown element mode: {mode!r}")
+        if mode == self._edit_element_mode:
+            return
+        self._edit_element_mode = mode
+        self._edit_selection = set()
+        self._edit_overlay_cache = None
+        self.edit_selection_changed.emit()
+        self.update()
+
+    def set_edit_selection(self, selection):
+        if self._edit_topology is None:
+            return
+        self._edit_selection = self._edit_topology.valid_selection(
+            self._edit_element_mode, selection)
+        self._edit_overlay_cache = None
+        self.edit_selection_changed.emit()
+        self.update()
+
+    def clear_edit_selection(self):
+        if self._edit_selection:
+            self.set_edit_selection(set())
+
+    def set_box_select_enabled(self, enabled):
+        self._box_select_enabled = bool(enabled)
+        self.update()
+
+    def _project_local_points(self, points, model):
+        """Project local points to widget pixels with one matrix.
+
+        Manual matrix math avoids building a Qt vector per vertex on
+        dense meshes. Qt matrix data is column-major.
+        """
+        proj, view = self._matrices()
+        qmodel = QtGui.QMatrix4x4(*[v for row in model for v in row])
+        data = (proj * view * qmodel).data()
+        rows = [[data[col * 4 + row] for col in range(4)]
+                for row in range(4)]
+        width, height = max(1, self.width()), max(1, self.height())
+        (a, b, c, d), (e, f, g, h), (i, j, k, l), (m, n, o, q) = rows
+        projected = []
+        append = projected.append
+        for x, y, z in points:
+            w = m * x + n * y + o * z + q
+            if w <= 1e-9:
+                append(None)
+                continue
+            append((((a * x + b * y + c * z + d) / w + 1.0) * width / 2.0,
+                    (1.0 - (e * x + f * y + g * z + h) / w) * height / 2.0,
+                    (i * x + j * y + k * z + l) / w))
+        return projected
+
+    def project_edit_vertices(self):
+        obj = self._object_by_id(self._edit_object_id)
+        if obj is None or self._edit_topology is None:
+            return []
+        return self._project_local_points(
+            self._edit_topology.vertex_positions, self._model_matrix(obj))
+
+    def pick_edit_element(self, x, y):
+        if self._edit_topology is None:
+            return None
+        return meshedit_mod.pick_element(
+            self._edit_topology, self.project_edit_vertices(),
+            self._edit_element_mode, x, y)
+
+    def select_edit_element_at(self, x, y, add=False):
+        picked = self.pick_edit_element(x, y)
+        if picked is None:
+            if not add:
+                self.clear_edit_selection()
+            return None
+        if add:
+            selection = set(self._edit_selection)
+            if picked in selection:
+                selection.remove(picked)
+            else:
+                selection.add(picked)
+            self.set_edit_selection(selection)
+        else:
+            self.set_edit_selection({picked})
+        return picked
+
+    def box_select_edit(self, left, top, right, bottom, add=False):
+        if self._edit_topology is None:
+            return set()
+        found = meshedit_mod.box_select(
+            self._edit_topology, self.project_edit_vertices(),
+            self._edit_element_mode, left, top, right, bottom)
+        self.set_edit_selection(found | self._edit_selection
+                                if add else found)
+        return found
+
+    def delete_edit_selection(self):
+        """Delete the current elements. The caller snapshots undo."""
+        obj = self._object_by_id(self._edit_object_id)
+        if obj is None or self._edit_topology is None:
+            return False
+        result = self._edit_topology.delete_selection(
+            obj["mesh_data"], self._edit_element_mode,
+            self._edit_selection)
+        if result is None:
+            return False
+        obj["mesh_data"] = result
+        obj["mesh_revision"] = int(obj.get("mesh_revision", 0)) + 1
+        self._mesh_buffer_versions[obj["id"]] = (
+            self._mesh_buffer_versions.get(obj["id"], 0) + 1)
+        self._inline_meshes.pop(obj["id"], None)
+        self._edit_topology = meshedit_mod.MeshTopology(result)
+        self._edit_selection = set()
+        self._edit_overlay_cache = None
+        self.edit_selection_changed.emit()
+        self.update()
+        return True
 
     def cleanup_gl(self):
         """Destroy all GL objects with the context current. Called on
@@ -778,9 +1018,20 @@ class Viewport(QOpenGLWidget):
             except Exception:
                 pass
             self._blit_vao = None
+        if self._edit_overlay_cache is not None:
+            for entry in self._edit_overlay_cache[1].values():
+                if entry is None:
+                    continue
+                for gl_obj in entry[:2]:
+                    try:
+                        gl_obj.destroy()
+                    except Exception:
+                        pass
+            self._edit_overlay_cache = None
         self._programs = {}
         self._mesh_assets = {}
         self._mesh_paths = {}
+        self._inline_meshes = {}
         if made_current:
             try:
                 self.doneCurrent()
@@ -794,6 +1045,9 @@ class Viewport(QOpenGLWidget):
         # object's key is its asset file: re-pointing it at another
         # file rebuilds the buffers.
         if obj.get("shape") == "mesh":
+            if isinstance(obj.get("mesh_data"), dict):
+                return ("mesh-data", obj.get("mesh_revision", 0),
+                        self._mesh_buffer_versions.get(obj["id"], 0), True)
             return ("mesh", obj.get("mesh_file", ""), True)
         return (obj["shape"], repr(sorted(obj.get("params", {}).items())),
                 self._is_indexed(obj))
@@ -1088,7 +1342,10 @@ class Viewport(QOpenGLWidget):
             # must not write to it themselves.
             self._draw_particles(gl, proj, view)
             if self.selected_id:
-                self._draw_selection(gl, proj, view)
+                if self._edit_object_id is None:
+                    self._draw_selection(gl, proj, view)
+                else:
+                    self._draw_edit_overlay(gl, proj, view)
                 if not self._gizmo_suppressed:
                     self._draw_gizmo(gl, proj, view)
             # PKL: pack overlays draw last, over the scene, in
@@ -1599,6 +1856,8 @@ class Viewport(QOpenGLWidget):
         prog.setUniformValue("uProj", proj)
         prog.setUniformValue("uView", view)
         prog.setUniformValue("uModel", QtGui.QMatrix4x4())
+        _set_scalar(gl, prog, "uAlpha", 1.0)
+        _set_scalar(gl, prog, "uPointSize", 1.0)
         vao.bind()
         gl.glDrawArrays(GL_LINES, 0, count)
         vao.release()
@@ -1819,10 +2078,137 @@ class Viewport(QOpenGLWidget):
         prog.setUniformValue("uProj", proj)
         prog.setUniformValue("uView", view)
         prog.setUniformValue("uModel", qm)
+        _set_scalar(gl, prog, "uAlpha", 1.0)
+        _set_scalar(gl, prog, "uPointSize", 1.0)
         self._sel_vao.bind()
         gl.glDrawArrays(GL_LINES, 0, self._sel_count)
         self._sel_vao.release()
         prog.release()
+
+    def _destroy_edit_overlay(self):
+        if self._edit_overlay_cache is None:
+            return
+        for entry in self._edit_overlay_cache[1].values():
+            if entry is None:
+                continue
+            for gl_obj in entry[:2]:
+                try:
+                    gl_obj.destroy()
+                except Exception:
+                    pass
+        self._edit_overlay_cache = None
+
+    def _ensure_edit_overlay(self, obj):
+        topology = self._edit_topology
+        key = (obj["id"], obj.get("mesh_revision", 0),
+               self._mesh_buffer_versions.get(obj["id"], 0),
+               self._edit_element_mode)  # selection changes clear cache
+        if self._edit_overlay_cache is not None \
+                and self._edit_overlay_cache[0] == key:
+            return self._edit_overlay_cache[1]
+        self._destroy_edit_overlay()
+        selected_vertices = topology.selected_vertices(
+            self._edit_element_mode, self._edit_selection)
+        edge_color = (0.25, 0.75, 0.85)
+        vertex_color = (0.85, 0.92, 1.0)
+        selected_color = (1.0, 0.55, 0.08)
+        edges = []
+        for i, (a, b) in enumerate(topology.edges):
+            chosen = (i in self._edit_selection
+                      if self._edit_element_mode == "edge"
+                      else a in selected_vertices
+                      and b in selected_vertices)
+            color = selected_color if chosen else edge_color
+            edges += [*topology.vertex_positions[a], *color,
+                      *topology.vertex_positions[b], *color]
+        points = []
+        for i, point in enumerate(topology.vertex_positions):
+            color = selected_color if i in selected_vertices else vertex_color
+            points += [*point, *color]
+        if self._edit_element_mode == "face":
+            for i, face in enumerate(topology.faces):
+                if len(set(face)) < 3:
+                    continue
+                center = tuple(
+                    sum(topology.vertex_positions[v][axis] for v in face)
+                    / 3.0 for axis in range(3))
+                color = (selected_color if i in self._edit_selection
+                         else (0.35, 0.85, 0.65))
+                points += [*center, *color]
+        faces = []
+        if self._edit_element_mode == "face":
+            for i in self._edit_selection:
+                for vertex in topology.faces[i]:
+                    faces += [*topology.vertex_positions[vertex],
+                              *selected_color]
+        entries = {}
+        for name, vertices in (("edges", edges), ("points", points),
+                               ("faces", faces)):
+            entries[name] = (_line_vao(self._gl, vertices)
+                             if vertices else None)
+        self._edit_overlay_cache = (key, entries)
+        return entries
+
+    def _draw_edit_overlay(self, gl, proj, view):
+        obj = self._object_by_id(self._edit_object_id)
+        if obj is None or self._edit_topology is None \
+                or self._gizmo_suppressed:
+            return
+        entries = self._ensure_edit_overlay(obj)
+        model = self._model_matrix(obj)
+        qmodel = QtGui.QMatrix4x4(*[v for row in model for v in row])
+        prog = self._programs["lines"]
+        gl.glDisable(GL_DEPTH_TEST)
+        prog.bind()
+        prog.setUniformValue("uProj", proj)
+        prog.setUniformValue("uView", view)
+        prog.setUniformValue("uModel", qmodel)
+        _set_scalar(gl, prog, "uPointSize", 7.0)
+        if entries["faces"] is not None:
+            gl.glEnable(GL_BLEND)
+            gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            _set_scalar(gl, prog, "uAlpha", 0.45)
+            vao, _buf, count = entries["faces"]
+            vao.bind()
+            gl.glDrawArrays(GL_TRIANGLES, 0, count)
+            vao.release()
+            gl.glDisable(GL_BLEND)
+        _set_scalar(gl, prog, "uAlpha", 1.0)
+        if entries["edges"] is not None:
+            vao, _buf, count = entries["edges"]
+            vao.bind()
+            gl.glDrawArrays(GL_LINES, 0, count)
+            vao.release()
+        if entries["points"] is not None:
+            vao, _buf, count = entries["points"]
+            vao.bind()
+            gl.glDrawArrays(GL_POINTS, 0, count)
+            vao.release()
+        if self._box_drag_start is not None \
+                and self._box_drag_current is not None:
+            width, height = max(1, self.width()), max(1, self.height())
+            def ndc(point):
+                return (2.0 * point[0] / width - 1.0,
+                        1.0 - 2.0 * point[1] / height, 0.0)
+            a = ndc(self._box_drag_start)
+            b = ndc(self._box_drag_current)
+            corners = [a, (b[0], a[1], 0.0), b, (a[0], b[1], 0.0)]
+            verts = []
+            for i in range(4):
+                verts += [*corners[i], 1.0, 0.75, 0.15,
+                          *corners[(i + 1) % 4], 1.0, 0.75, 0.15]
+            vao, buf, count = _line_vao(gl, verts)
+            identity = QtGui.QMatrix4x4()
+            prog.setUniformValue("uProj", identity)
+            prog.setUniformValue("uView", identity)
+            prog.setUniformValue("uModel", identity)
+            vao.bind()
+            gl.glDrawArrays(GL_LINES, 0, count)
+            vao.release()
+            vao.destroy()
+            buf.destroy()
+        prog.release()
+        gl.glEnable(GL_DEPTH_TEST)
 
     def _ensure_gizmo_vao(self, mode, highlight=None):
         """One cached VAO per (mode, highlight) pair (T12/T13), built
@@ -1864,6 +2250,8 @@ class Viewport(QOpenGLWidget):
         prog.setUniformValue("uProj", proj)
         prog.setUniformValue("uView", view)
         prog.setUniformValue("uModel", qm)
+        _set_scalar(gl, prog, "uAlpha", 1.0)
+        _set_scalar(gl, prog, "uPointSize", 1.0)
         vao.bind()
         gl.glDrawArrays(GL_LINES, 0, count)
         vao.release()
@@ -2022,6 +2410,23 @@ class Viewport(QOpenGLWidget):
         elif self.gizmo_mode == "scale":
             state["grab_distance"] = sum(
                 (grab[i] - center[i]) * u[i] for i in range(3))
+        if self._edit_object_id == obj["id"] \
+                and self._edit_topology is not None:
+            vertices = self._edit_topology.selected_vertices(
+                self._edit_element_mode, self._edit_selection)
+            if not vertices:
+                return False
+            model = self._model_matrix(obj)
+            state.update({
+                "edit": True,
+                "edit_model": model,
+                "edit_inverse": mat_inverse(model),
+                "edit_start_mesh": copy.deepcopy(obj["mesh_data"]),
+                "edit_start_revision": int(obj.get("mesh_revision", 0)),
+                "edit_start_positions": {
+                    v: self._edit_topology.vertex_positions[v]
+                    for v in vertices},
+            })
         self._gizmo_drag = state
         # The dragged handle stays bright for the whole drag.
         self._gizmo_hover = axis
@@ -2049,6 +2454,67 @@ class Viewport(QOpenGLWidget):
         if any(k[0] == self._frame for k in keys):
             anim_mod.set_key(self._scene, obj["id"], group, self._frame,
                              obj[group])
+
+    def _apply_edit_drag(self, mode, axis, amount):
+        """Apply one edit gizmo step from the drag's start geometry.
+
+        The gizmo axes are world axes, as in Object mode. Selected
+        local vertices go through the sampled model matrix, move,
+        rotate, or scale around the world selection centre, then go
+        back through the inverse model matrix. That keeps the result
+        correct under object position, rotation, and non-uniform
+        scale instead of pretending local and world axes are one.
+        """
+        state = self._gizmo_drag
+        obj = self._object_by_id(state["object_id"])
+        if obj is None or self._edit_topology is None:
+            return
+        idx = ("x", "y", "z").index(axis)
+        u = _gizmo_axis_frame(axis)[0]
+        center = state["center"]
+        identity = ((mode in ("move", "rotate") and abs(amount) < 1e-12)
+                    or (mode == "scale" and abs(amount - 1.0) < 1e-12))
+        changed = {}
+        for vertex, local in state["edit_start_positions"].items():
+            if identity:
+                changed[vertex] = local
+                continue
+            world = apply_matrix(state["edit_model"], local)
+            if mode == "move":
+                world = tuple(world[i] + u[i] * amount for i in range(3))
+            elif mode == "rotate":
+                rel = tuple(world[i] - center[i] for i in range(3))
+                angle = math.radians(amount)
+                cos_a, sin_a = math.cos(angle), math.sin(angle)
+                cross = (u[1] * rel[2] - u[2] * rel[1],
+                         u[2] * rel[0] - u[0] * rel[2],
+                         u[0] * rel[1] - u[1] * rel[0])
+                dot = sum(u[i] * rel[i] for i in range(3))
+                world = tuple(
+                    center[i] + rel[i] * cos_a + cross[i] * sin_a
+                    + u[i] * dot * (1.0 - cos_a) for i in range(3))
+            else:
+                world = list(world)
+                world[idx] = center[idx] + (world[idx] - center[idx]) * amount
+                world = tuple(world)
+            changed[vertex] = apply_matrix(state["edit_inverse"], world)
+
+        # Every step starts from the exact pre-drag arrays. A drag
+        # that returns to its start therefore restores the stored
+        # normals and revision too, so the window's no-op check sees
+        # a truly unchanged scene and pushes no undo step.
+        obj["mesh_data"] = copy.deepcopy(state["edit_start_mesh"])
+        obj["mesh_revision"] = state["edit_start_revision"]
+        self._edit_topology.refresh_positions(obj["mesh_data"])
+        if any(changed[v] != state["edit_start_positions"][v]
+               for v in changed):
+            self._edit_topology.set_vertex_positions(
+                obj["mesh_data"], changed)
+            obj["mesh_revision"] = state["edit_start_revision"] + 1
+        self._mesh_buffer_versions[obj["id"]] = (
+            self._mesh_buffer_versions.get(obj["id"], 0) + 1)
+        self._inline_meshes.pop(obj["id"], None)
+        self._edit_overlay_cache = None
 
     def _apply_gizmo_drag(self, x, y, shift=False):
         """One drag step for the pointer at pixel (x, y). Move: the
@@ -2080,8 +2546,12 @@ class Viewport(QOpenGLWidget):
                         for i in range(3))
             if shift:
                 delta = round(delta / GIZMO_SNAP_MOVE) * GIZMO_SNAP_MOVE
-            self._apply_drag_value(
-                "position", idx, state["start"]["position"][idx] + delta)
+            if state.get("edit"):
+                self._apply_edit_drag(mode, axis, delta)
+            else:
+                self._apply_drag_value(
+                    "position", idx,
+                    state["start"]["position"][idx] + delta)
         elif mode == "rotate":
             _u, p, q = _gizmo_axis_frame(axis)
             rel = tuple(point[i] - state["center"][i] for i in range(3))
@@ -2095,20 +2565,32 @@ class Viewport(QOpenGLWidget):
             if shift:
                 delta_deg = (round(delta_deg / GIZMO_SNAP_ROTATE)
                              * GIZMO_SNAP_ROTATE)
-            self._apply_drag_value(
-                "rotation", idx,
-                state["start"]["rotation"][idx] + delta_deg)
+            if state.get("edit"):
+                self._apply_edit_drag(mode, axis, delta_deg)
+            else:
+                self._apply_drag_value(
+                    "rotation", idx,
+                    state["start"]["rotation"][idx] + delta_deg)
         else:  # scale
             dist = sum((point[i] - state["center"][i]) * u[i]
                        for i in range(3))
             grab_dist = state["grab_distance"]
             ratio = (dist / grab_dist if abs(grab_dist) > 1e-6 else 1.0)
-            value = state["start"]["scale"][idx] * ratio
-            if shift:
-                value = round(value / GIZMO_SNAP_SCALE) * GIZMO_SNAP_SCALE
-            value = max(value, GIZMO_MIN_SCALE)
-            self._apply_drag_value("scale", idx, value)
-        self.transform_changed.emit()
+            if state.get("edit"):
+                if shift:
+                    ratio = round(ratio / GIZMO_SNAP_SCALE) \
+                        * GIZMO_SNAP_SCALE
+                self._apply_edit_drag(
+                    mode, axis, max(ratio, GIZMO_MIN_SCALE))
+            else:
+                value = state["start"]["scale"][idx] * ratio
+                if shift:
+                    value = round(value / GIZMO_SNAP_SCALE) \
+                        * GIZMO_SNAP_SCALE
+                value = max(value, GIZMO_MIN_SCALE)
+                self._apply_drag_value("scale", idx, value)
+        if not state.get("edit"):
+            self.transform_changed.emit()
         self.update()
 
     # -- mouse ------------------------------------------------------------
@@ -2123,6 +2605,16 @@ class Viewport(QOpenGLWidget):
                                                           pos.y()):
                 super().mousePressEvent(event)
                 return
+            if self._edit_object_id is not None and (
+                    self._box_select_enabled
+                    or event.modifiers() & QtCore.Qt.ControlModifier):
+                self._box_drag_start = (pos.x(), pos.y())
+                self._box_drag_current = (pos.x(), pos.y())
+                self._box_drag_add = bool(
+                    event.modifiers() & QtCore.Qt.ShiftModifier)
+                self.update()
+                super().mousePressEvent(event)
+                return
         self._drag_button = event.button()
         self._drag_pos = event.position().toPoint()
         self._press_pos = event.position().toPoint()
@@ -2133,6 +2625,11 @@ class Viewport(QOpenGLWidget):
         if self._gizmo_drag is not None:
             shift = bool(event.modifiers() & QtCore.Qt.ShiftModifier)
             self._apply_gizmo_drag(pos.x(), pos.y(), shift)
+            super().mouseMoveEvent(event)
+            return
+        if self._box_drag_start is not None:
+            self._box_drag_current = (pos.x(), pos.y())
+            self.update()
             super().mouseMoveEvent(event)
             return
         if self._drag_pos is None:
@@ -2170,14 +2667,31 @@ class Viewport(QOpenGLWidget):
             self.update()
             super().mouseReleaseEvent(event)
             return
+        if self._box_drag_start is not None \
+                and event.button() == QtCore.Qt.LeftButton:
+            pos = event.position().toPoint()
+            self.box_select_edit(
+                self._box_drag_start[0], self._box_drag_start[1],
+                pos.x(), pos.y(), add=self._box_drag_add)
+            self._box_drag_start = None
+            self._box_drag_current = None
+            self.update()
+            super().mouseReleaseEvent(event)
+            return
         if (self._press_pos is not None
                 and event.button() == QtCore.Qt.LeftButton):
             moved = (event.position().toPoint() - self._press_pos).manhattanLength()
             if moved < 5:
-                picked = self.pick(event.position().toPoint().x(),
-                                   event.position().toPoint().y())
-                self.selected_id = picked
-                self.object_selected.emit(picked or "")
+                pos = event.position().toPoint()
+                if self._edit_object_id is not None:
+                    self.select_edit_element_at(
+                        pos.x(), pos.y(),
+                        add=bool(event.modifiers()
+                                 & QtCore.Qt.ShiftModifier))
+                else:
+                    picked = self.pick(pos.x(), pos.y())
+                    self.selected_id = picked
+                    self.object_selected.emit(picked or "")
                 self.update()
         self._drag_button = None
         self._drag_pos = None

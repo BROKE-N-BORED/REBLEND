@@ -23,6 +23,7 @@ from . import style as style_mod
 from . import updater as updater_mod
 from .pack_api import PackManager
 from . import video as video_mod
+from .geometry import tessellate, tessellate_indexed
 from .inspector_data import FIELD_HELP, _physics_enabled
 from .inspector_data import layout_rows_for, param_knobs_for
 from .inspector_data import wear_rows_for
@@ -1449,13 +1450,31 @@ class MainWindow(QtWidgets.QMainWindow):
         # snapshot holds the pre-drag scene), commit on release.
         self._viewport.gizmo_drag_started.connect(self._arm_live_edit)
         self._viewport.gizmo_drag_finished.connect(self._commit_live_edit)
+        self._viewport.gizmo_drag_finished.connect(self._refresh_counts)
+        self._viewport.edit_selection_changed.connect(
+            self._sync_edit_controls)
         # Gizmo toolbar (T12): mode buttons above the viewport + W/E/R
         # shortcuts (Blender convention). The shortcuts live on the
         # centre pane with WidgetWithChildrenShortcut, so they fire
         # when the viewport or the camera row has focus — and never
         # while the user is typing a name or a number in another pane.
         gizmo_row = QtWidgets.QHBoxLayout()
-        gizmo_row.addWidget(QtWidgets.QLabel("Gizmo:"))
+        gizmo_row.setSpacing(4)
+        self._mode_buttons = {}
+        mode_group = QtWidgets.QButtonGroup(self)
+        mode_group.setExclusive(True)
+        for mode, label, tip in (
+                ("object", "Object", "Work with whole objects."),
+                ("edit", "Edit", "Edit vertices, edges, and faces. Press Tab.")):
+            btn = QtWidgets.QPushButton(label)
+            btn.setToolTip(tip)
+            btn.setCheckable(True)
+            btn.setChecked(mode == "object")
+            btn.clicked.connect(
+                lambda _c=False, m=mode: self._set_work_mode(m))
+            mode_group.addButton(btn)
+            self._mode_buttons[mode] = btn
+            gizmo_row.addWidget(btn)
         self._gizmo_buttons = {}
         group = QtWidgets.QButtonGroup(self)
         group.setExclusive(True)
@@ -1491,8 +1510,61 @@ class MainWindow(QtWidgets.QMainWindow):
         wheel_shortcut.activated.connect(self._toggle_wheel)
         self._pane_shortcuts.append(wheel_shortcut)
         self._center_pane = pane
+        for key, slot in (
+                ("Tab", self._toggle_edit_mode),
+                ("1", lambda: self._set_element_mode("vertex")),
+                ("2", lambda: self._set_element_mode("edge")),
+                ("3", lambda: self._set_element_mode("face")),
+                ("B", self._toggle_box_select),
+                ("X", self._delete_edit_selection),
+                ("Delete", self._delete_edit_selection)):
+            shortcut = QtGui.QShortcut(QtGui.QKeySequence(key), pane)
+            shortcut.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(slot)
+            self._pane_shortcuts.append(shortcut)
         gizmo_row.addStretch(1)
         layout.addLayout(gizmo_row)
+        self._edit_row = QtWidgets.QWidget()
+        edit_layout = QtWidgets.QHBoxLayout(self._edit_row)
+        edit_layout.setContentsMargins(0, 0, 0, 0)
+        edit_layout.setSpacing(4)
+        self._element_buttons = {}
+        element_group = QtWidgets.QButtonGroup(self)
+        element_group.setExclusive(True)
+        for mode, label in (("vertex", "Vertex (1)"),
+                            ("edge", "Edge (2)"),
+                            ("face", "Face (3)")):
+            btn = QtWidgets.QPushButton(label)
+            btn.setCheckable(True)
+            btn.setChecked(mode == "vertex")
+            btn.setToolTip(f"Select {mode}s in the viewport.")
+            btn.clicked.connect(
+                lambda _c=False, m=mode: self._set_element_mode(m))
+            element_group.addButton(btn)
+            self._element_buttons[mode] = btn
+            edit_layout.addWidget(btn)
+        self._box_select_btn = QtWidgets.QPushButton("Box select (B)")
+        self._box_select_btn.setCheckable(True)
+        self._box_select_btn.setToolTip(
+            "Drag a box in the viewport. Shift adds to the selection.")
+        self._box_select_btn.clicked.connect(
+            lambda checked=False: self._viewport.set_box_select_enabled(
+                checked))
+        edit_layout.addWidget(self._box_select_btn)
+        clear_btn = QtWidgets.QPushButton("Clear")
+        clear_btn.setToolTip("Clear the element selection.")
+        clear_btn.clicked.connect(self._viewport.clear_edit_selection)
+        edit_layout.addWidget(clear_btn)
+        self._delete_elements_btn = QtWidgets.QPushButton("Delete selected")
+        self._delete_elements_btn.setToolTip(
+            "Delete the selected elements. Press X or Delete.")
+        self._delete_elements_btn.clicked.connect(
+            self._delete_edit_selection)
+        edit_layout.addWidget(self._delete_elements_btn)
+        self._edit_status = QtWidgets.QLabel("Nothing selected")
+        edit_layout.addWidget(self._edit_status, 1)
+        self._edit_row.hide()
+        layout.addWidget(self._edit_row)
         layout.addWidget(self._viewport, 1)
         cam_row = QtWidgets.QHBoxLayout()
         frame_btn = QtWidgets.QPushButton("Frame")
@@ -1768,6 +1840,16 @@ class MainWindow(QtWidgets.QMainWindow):
                 kept.append(obj)
                 continue
             name = obj.get("name") or obj["id"]
+            if isinstance(obj.get("mesh_data"), dict):
+                try:
+                    meshfile_mod.validate_mesh(obj["mesh_data"])
+                except ValueError as exc:
+                    warnings.append(
+                        f"Edited mesh could not be read ({exc}), so "
+                        f"object '{name}' was skipped.")
+                    continue
+                kept.append(obj)
+                continue
             mesh_file = obj.get("mesh_file")
             if not mesh_file:
                 warnings.append(
@@ -1808,6 +1890,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._frame_slider.setValue(self._frame)
         self._update_frame_label()
         self._sync_emitter_editor()
+        self._sync_edit_controls()
 
     def _sync_emitter_editor(self):
         # After a scene-level change (undo, redo, new, open,
@@ -2458,8 +2541,18 @@ class MainWindow(QtWidgets.QMainWindow):
         so it is saved before the re-apply and restored after."""
         vp = self._viewport
         camera = (vp.target, vp.distance, vp.azimuth, vp.elevation)
+        edit = None
+        if vp.edit_mode:
+            edit = (vp.edit_object_id, vp.edit_element_mode,
+                    vp.edit_selection, vp.box_select_enabled)
         self._apply_scene_to_ui()
         vp.target, vp.distance, vp.azimuth, vp.elevation = camera
+        if edit is not None and edit[0] == self.selected_id:
+            obj = find_object(self.scene, edit[0])
+            if obj is not None and isinstance(obj.get("mesh_data"), dict):
+                vp.enter_edit_mode(edit[0], edit[1], edit[2])
+                vp.set_box_select_enabled(edit[3])
+        self._sync_edit_controls()
         vp.update()
 
     def redo(self):
@@ -2488,6 +2581,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # -- selection ------------------------------------------------------------
     def _select(self, object_id):
+        if self._viewport.edit_mode \
+                and object_id != self._viewport.edit_object_id:
+            self._viewport.exit_edit_mode()
         self.selected_id = object_id
         self._viewport.selected_id = object_id
         self._viewport.update()
@@ -2501,6 +2597,157 @@ class MainWindow(QtWidgets.QMainWindow):
         the buttons here cannot re-enter this method."""
         self._viewport.set_gizmo_mode(mode)
         self._gizmo_buttons[mode].setChecked(True)
+
+    # -- mesh edit mode (M1) -------------------------------------------
+    def _sync_edit_controls(self):
+        if not hasattr(self, "_edit_row"):
+            return
+        editing = self._viewport.edit_mode
+        self._mode_buttons["object"].setChecked(not editing)
+        self._mode_buttons["edit"].setChecked(editing)
+        self._edit_row.setVisible(editing)
+        mode = self._viewport.edit_element_mode
+        for name, button in self._element_buttons.items():
+            button.setChecked(name == mode)
+        self._box_select_btn.setChecked(
+            self._viewport.box_select_enabled)
+        count = len(self._viewport.edit_selection)
+        if not count:
+            self._edit_status.setText("Nothing selected")
+        else:
+            noun = {"vertex": "vertex", "edge": "edge",
+                    "face": "face"}[mode]
+            if count != 1:
+                noun = "vertices" if mode == "vertex" else noun + "s"
+            self._edit_status.setText(f"{count} {noun} selected")
+        self._delete_elements_btn.setEnabled(bool(count))
+
+    def _set_work_mode(self, mode):
+        if mode == "edit":
+            self._enter_edit_mode()
+        else:
+            self._viewport.exit_edit_mode()
+            self._sync_edit_controls()
+            self.statusBar().showMessage("Object mode")
+
+    def _toggle_edit_mode(self):
+        self._set_work_mode(
+            "object" if self._viewport.edit_mode else "edit")
+
+    def _set_element_mode(self, mode):
+        if not self._viewport.edit_mode:
+            return
+        self._viewport.set_edit_element_mode(mode)
+        self._sync_edit_controls()
+
+    def _toggle_box_select(self):
+        if not self._viewport.edit_mode:
+            return
+        self._viewport.set_box_select_enabled(
+            not self._viewport.box_select_enabled)
+        self._sync_edit_controls()
+
+    def _ensure_editable_mesh(self, obj):
+        """Make one object editable, explicitly and undoably.
+
+        A primitive becomes a mesh from the exact geometry path it
+        was drawing through, keeping its id, name, transform,
+        material, parameters, and shading flags. An imported asset
+        is copied into scene mesh data; the original .mesh.json is
+        never rewritten. Scene storage is what makes whole-scene
+        undo, save, and export agree.
+        """
+        if obj.get("kind") == "emitter":
+            self.statusBar().showMessage(
+                "Emitters do not have mesh elements to edit")
+            return False
+        if isinstance(obj.get("mesh_data"), dict):
+            try:
+                meshfile_mod.validate_mesh(obj["mesh_data"])
+            except ValueError as exc:
+                self.statusBar().showMessage(
+                    f"Edited mesh could not be read: {exc}")
+                return False
+            return True
+        if obj.get("shape") == "mesh":
+            mesh_file = obj.get("mesh_file")
+            base = self._scene_base_path()
+            path = None
+            if mesh_file:
+                path = mesh_file if os.path.isabs(mesh_file) else (
+                    os.path.join(base, mesh_file) if base else None)
+            if path is None:
+                self.statusBar().showMessage(
+                    "This mesh file cannot be found, so it cannot be edited")
+                return False
+            try:
+                mesh = meshfile_mod.load_mesh(path)
+            except (OSError, ValueError) as exc:
+                self.statusBar().showMessage(
+                    f"Mesh file could not be read: {exc}")
+                return False
+            self._push_undo()
+            obj["mesh_data"] = {
+                key: list(mesh[key])
+                for key in ("positions", "normals", "uvs", "indices")}
+            obj["mesh_revision"] = 0
+            self.statusBar().showMessage(
+                "Edit copy stored in the scene. The imported file is unchanged")
+            return True
+
+        shape = obj.get("shape", "box")
+        smooth = obj.get("smooth_shading", default_smooth_shading(shape))
+        if smooth:
+            mesh = tessellate_indexed(shape, obj.get("params", {}))
+        else:
+            soup = tessellate(shape, obj.get("params", {}))
+            mesh = {"positions": soup["positions"],
+                    "normals": soup["normals"], "uvs": soup["uvs"],
+                    "indices": list(range(len(soup["positions"]) // 3))}
+        self._push_undo()
+        obj["mesh_data"] = {
+            key: list(mesh[key])
+            for key in ("positions", "normals", "uvs", "indices")}
+        obj["mesh_revision"] = 0
+        obj["mesh_source_shape"] = shape
+        obj["shape"] = "mesh"
+        self.statusBar().showMessage(
+            f"Converted {obj['name']} to an editable mesh. Undo restores the primitive")
+        return True
+
+    def _enter_edit_mode(self):
+        obj = find_object(self.scene, self.selected_id) \
+            if self.selected_id else None
+        if obj is None:
+            self.statusBar().showMessage("Select an object first")
+            self._sync_edit_controls()
+            return False
+        if not self._ensure_editable_mesh(obj):
+            self._sync_edit_controls()
+            return False
+        self._refresh_outliner()
+        self._refresh_inspector()
+        self._refresh_counts()
+        if not self._viewport.enter_edit_mode(obj["id"]):
+            self.statusBar().showMessage("This mesh cannot be edited")
+            self._sync_edit_controls()
+            return False
+        self._sync_edit_controls()
+        self._viewport.setFocus()
+        return True
+
+    def _delete_edit_selection(self):
+        if not self._viewport.edit_mode \
+                or not self._viewport.edit_selection:
+            return False
+        self._push_undo()
+        if not self._viewport.delete_edit_selection():
+            self._undo_stack.pop()
+            return False
+        self._refresh_counts()
+        self._sync_edit_controls()
+        self.statusBar().showMessage("Selected elements deleted")
+        return True
 
     # -- wheel (R2): open, close, dispatch ----------------------------
     def _toggle_wheel(self):
@@ -2740,6 +2987,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _delete_selected(self):
         if not self.selected_id:
             return
+        self._viewport.exit_edit_mode()
         self._push_undo()
         self.scene["objects"] = [o for o in self.scene["objects"]
                                  if o["id"] != self.selected_id]
