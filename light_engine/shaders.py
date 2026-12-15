@@ -5,8 +5,12 @@ Five programs, all GLSL 330:
 - ``pbr_lite``: the object program. Per-fragment Cook-Torrance PBR
   (GGX distribution, Schlick Fresnel, Smith geometry) with the
   scene's 3-point lights + ambient, roughness/metalness response,
-  procedural texture sampling, fitted ACES tone mapping (T4), and
-  one shadow map from the key light (T5).
+  procedural texture sampling, fitted ACES tone mapping (T4), one
+  shadow map from the key light (T5), and the seven image PBR maps
+  (TX — base colour, normal, roughness, metalness, AO, alpha cutout,
+  emissive), every one gated on its own flag uniform so a material
+  with no maps runs the original math in the original order and
+  renders pixel-identical.
 - ``depth``: vertex-only program for the shadow pass (T5). Renders
   the scene from the key light's viewpoint into the depth map; the
   FBO has no color attachment, so the fragment shader is empty.
@@ -96,6 +100,32 @@ uniform int uLayoutMode;
 uniform vec2 uLayoutSize;
 uniform vec4 uWearA;
 uniform vec3 uWearB;
+// Image maps (TX): one sampler + one flag per role, on texture units
+// 2-8 (the procedural texture keeps 0, the shadow map keeps 1). The
+// flags are what keep a map-less material pixel-identical: every map
+// change below sits behind its flag, the flags are uniforms, and the
+// variables the maps feed start at exactly the values the original
+// math used. One UV transform is shared by every map, so a painted
+// set stays in register; uMapRotation arrives in radians.
+uniform sampler2D uMapBaseColor;
+uniform sampler2D uMapNormal;
+uniform sampler2D uMapRoughness;
+uniform sampler2D uMapMetalness;
+uniform sampler2D uMapAO;
+uniform sampler2D uMapAlpha;
+uniform sampler2D uMapEmissive;
+uniform int uHasBaseColorMap;
+uniform int uHasNormalMap;
+uniform int uHasRoughnessMap;
+uniform int uHasMetalnessMap;
+uniform int uHasAOMap;
+uniform int uHasAlphaMap;
+uniform int uHasEmissiveMap;
+uniform vec2 uMapOffset;
+uniform vec2 uMapScale;
+uniform float uMapRotation;
+uniform float uAlphaCutoff;
+uniform float uEmissiveStrength;
 
 out vec4 FragColor;
 
@@ -458,6 +488,81 @@ void applyWear(inout vec3 albedo, inout float roughness, vec3 N) {
     }
 }
 
+// Image maps (TX). Colour maps (base colour, emissive) are sRGB
+// pictures and decode to linear light; data maps (normal, roughness,
+// metalness, AO, alpha) are measurements whose stored numbers are
+// the values, read raw. HONEST SCOPE: the rest of this renderer is
+// not a full linear pipeline — the flat base colour and the
+// procedural textures are used as stored, and the ACES output is not
+// re-encoded to sRGB — so a decoded map reads darker than the same
+// colour picked flat. Decoding is still the right call for a painted
+// set (its midtones light the way the painter lit them), and the
+// flat colours keep their exact old pixels.
+
+vec3 srgbToLinear(vec3 c) {
+    // The sRGB electro-optical transfer function itself, not a
+    // 2.2-gamma stand-in: a straight line near black, the 2.4 power
+    // curve above it.
+    return mix(c / 12.92,
+               pow((c + 0.055) / 1.055, vec3(2.4)),
+               step(vec3(0.04045), c));
+}
+
+vec2 mapUV() {
+    // The shared transform: centre on (0.5, 0.5), scale (the tile
+    // count), rotate about that centre, then offset. The sample
+    // coordinates turn by the negative angle so a positive stored
+    // rotation turns the image itself anticlockwise in UV space,
+    // the way the number reads. Repeat wrapping on every map makes
+    // a scale past 1 tile and an offset past 1 wrap, with no edge.
+    vec2 uv = (vUV - 0.5) * uMapScale;
+    float c = cos(uMapRotation);
+    float s = sin(uMapRotation);
+    uv = vec2(uv.x * c + uv.y * s, -uv.x * s + uv.y * c);
+    return uv + 0.5 + uMapOffset;
+}
+
+vec3 perturbNormal(vec3 N, vec2 uv, vec3 tangentNormal) {
+    // Normal mapping with no stored tangents: the tangent frame is
+    // solved per fragment from how the world position and the UVs
+    // both move across the screen (the cotangent-frame method), so
+    // the tangents are the mesh's real UV directions on this very
+    // triangle — imported meshes, primitives, and edited meshes all
+    // work with no tangent data to build, store, or go stale. The
+    // flag gating the call is a uniform, so the derivatives are
+    // well-defined. Degenerate cases keep the geometric normal: a
+    // triangle whose UVs collapse to a line or a point (a zero
+    // determinant), a tangent that vanishes against the normal, or
+    // a texel that decodes to no direction at all.
+    if (dot(tangentNormal, tangentNormal) < 1e-12) {
+        return N;
+    }
+    vec3 dPdx = dFdx(vWorldPos);
+    vec3 dPdy = dFdy(vWorldPos);
+    vec2 dUVdx = dFdx(uv);
+    vec2 dUVdy = dFdy(uv);
+    float det = dUVdx.x * dUVdy.y - dUVdy.x * dUVdx.y;
+    if (abs(det) < 1e-12) {
+        return N;
+    }
+    vec3 T = (dPdx * dUVdy.y - dPdy * dUVdx.y) / det;
+    vec3 B = (dPdy * dUVdx.x - dPdx * dUVdy.x) / det;
+    // Square the frame up against the (possibly smooth) shading
+    // normal: T perpendicular to N, B perpendicular to both. B
+    // keeps its own solved direction rather than coming from a
+    // cross product, so a mirrored UV island lights mirrored,
+    // the way its painted normal map expects.
+    T -= N * dot(N, T);
+    if (dot(T, T) < 1e-12) {
+        return N;
+    }
+    T = normalize(T);
+    B -= N * dot(N, B) + T * dot(T, B);
+    B = dot(B, B) < 1e-12 ? cross(N, T) : normalize(B);
+    return normalize(T * tangentNormal.x + B * tangentNormal.y
+                     + N * tangentNormal.z);
+}
+
 void main() {
     vec3 N = normalize(vNormal);
     // Two-sided lighting, as the fixed-function renderer had: back
@@ -466,7 +571,32 @@ void main() {
         N = -N;
     }
     vec3 albedo = uBaseColor;
-    if (uUseTexture == 1) {
+    // Image maps (TX). Every value a map can feed starts at exactly
+    // what the original math used — metalness the uniform, AO 1,
+    // emissive black, no cutout — and only a raised flag changes
+    // one, so a material with no maps renders pixel-identical. All
+    // the maps sample before the cutout discard: the normal frame
+    // needs screen-space derivatives, and derivatives after a
+    // discard in the same quad are not the driver's to promise.
+    float metalness = uMetalness;
+    float ao = 1.0;
+    vec3 emissive = vec3(0.0);
+    float cutout = 1.0;
+    int hasMaps = uHasBaseColorMap + uHasNormalMap + uHasRoughnessMap
+                + uHasMetalnessMap + uHasAOMap + uHasAlphaMap
+                + uHasEmissiveMap;
+    vec2 mUV = hasMaps > 0 ? mapUV() : vUV;
+    float baseAlpha = 1.0;
+    if (uHasBaseColorMap == 1) {
+        // A base colour map replaces the albedo outright — it is not
+        // tinted by uBaseColor (the stored grey would wash every
+        // painted set towards grey) and the procedural style is
+        // ignored while it is present. Its alpha rides along for the
+        // cutout below.
+        vec4 baseTex = texture(uMapBaseColor, mUV);
+        albedo = srgbToLinear(baseTex.rgb);
+        baseAlpha = baseTex.a;
+    } else if (uUseTexture == 1) {
         // The procedural textures already carry the base color.
         // A layout (mode != 0) resamples from the surface in real
         // centimetres and darkens the joints; solid (mode 0) uses
@@ -478,9 +608,48 @@ void main() {
             albedo = texture(uTex, lay.xy).rgb * lay.z;
         }
     }
+    if (uHasNormalMap == 1) {
+        // Tangent-space, OpenGL convention (green up), the way PBR
+        // sets ship for this API; raw numbers, never sRGB-decoded.
+        N = perturbNormal(N, mUV,
+                          texture(uMapNormal, mUV).rgb * 2.0 - 1.0);
+    }
     // A roughness floor keeps the GGX denominator sane; a perfectly
     // smooth surface would be a mirror with an infinitely tight lobe.
     float roughness = clamp(uRoughness, 0.05, 1.0);
+    if (uHasRoughnessMap == 1) {
+        // Factor times map, the standard metallic/roughness model:
+        // the stored roughness scales the painted one, so a white
+        // map at 0.6 is 0.6 and the slider still means something
+        // with a map on. The same floor as above.
+        roughness = clamp(uRoughness * texture(uMapRoughness, mUV).r,
+                          0.05, 1.0);
+    }
+    if (uHasMetalnessMap == 1) {
+        metalness = clamp(uMetalness * texture(uMapMetalness, mUV).r,
+                          0.0, 1.0);
+    }
+    if (uHasAOMap == 1) {
+        ao = texture(uMapAO, mUV).r;
+    }
+    if (uHasEmissiveMap == 1) {
+        emissive = srgbToLinear(texture(uMapEmissive, mUV).rgb)
+                 * uEmissiveStrength;
+    }
+    if (uHasAlphaMap == 1) {
+        // Cutout, not blending: the alpha map's red channel times
+        // the base map's own alpha when one is present, tested
+        // against the stored cutoff. A base map's transparency on
+        // its own cuts nothing — the alpha role is the switch, so a
+        // PNG with a stray transparent background never eats holes
+        // in a model unasked. The shadow pass is depth-only with no
+        // UVs, so a cutout still casts its full silhouette; that is
+        // a known TX limitation, not a silent promise.
+        cutout = texture(uMapAlpha, mUV).r * baseAlpha;
+        if (cutout < uAlphaCutoff) {
+            discard;
+        }
+    }
     // Wear (PO5): the weather/age overlay, gated on the wear
     // uniforms — the gate is their sum, and when every wear value
     // is 0 the sum is exactly 0 and the block never runs, so wear
@@ -496,8 +665,14 @@ void main() {
     vec3 V = normalize(uViewPos - vWorldPos);
     // Reflectance at normal incidence: dielectrics 0.04, metals the
     // albedo color. Same mix the PBR metallic/roughness model uses.
-    vec3 F0 = mix(vec3(0.04), albedo, uMetalness);
-    vec3 color = albedo * uAmbient * (1.0 - uMetalness);
+    vec3 F0 = mix(vec3(0.04), albedo, metalness);
+    vec3 color = albedo * uAmbient * (1.0 - metalness);
+    if (uHasAOMap == 1) {
+        // AO is baked ambient shadowing, so it dims the ambient and
+        // environment terms only — a direct light still hits a
+        // crease it can actually see.
+        color *= ao;
+    }
     for (int i = 0; i < 3; i++) {
         vec3 L = normalize(uLightPos[i] - vWorldPos);
         float NdotL = max(dot(N, L), 0.0);
@@ -512,7 +687,7 @@ void main() {
         vec3 F = fresnelSchlick(VdotH, F0);
         vec3 specular = D * F * G / max(4.0 * NdotV * NdotL, 0.001);
         vec3 kS = F;
-        vec3 kD = (vec3(1.0) - kS) * (1.0 - uMetalness);
+        vec3 kD = (vec3(1.0) - kS) * (1.0 - metalness);
         vec3 diffuse = kD * albedo / PI;
         // Only the key light casts a shadow (light slot 0 — the
         // viewport always puts the key light there). Ambient, fill
@@ -532,7 +707,17 @@ void main() {
     vec3 envColor = mix(vec3(0.32, 0.26, 0.19),
                         vec3(0.52, 0.62, 0.76), skyMix);
     vec3 Fenv = fresnelSchlick(max(dot(N, V), 0.0), F0);
-    color += envColor * Fenv * mix(1.0, 0.25, roughness);
+    vec3 env = envColor * Fenv * mix(1.0, 0.25, roughness);
+    if (uHasAOMap == 1) {
+        env *= ao;
+    }
+    color += env;
+    if (uHasEmissiveMap == 1) {
+        // Emitted light joins before the tone curve, so a strong
+        // glow rolls off through ACES like any other bright thing
+        // instead of clipping flat.
+        color += emissive;
+    }
     FragColor = vec4(aces(color * uExposure), 1.0);
 }
 """

@@ -15,6 +15,7 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import animation as anim_mod
+from . import image_maps as image_maps_mod
 from . import meshedit as meshedit_mod
 from . import meshfile as meshfile_mod
 from . import meshio as meshio_mod
@@ -1149,6 +1150,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self._wheel_search = ""
         self._material_advanced = False
         self._material_look = False
+        # The image-maps dialog (TX); None until first opened,
+        # then one shared non-modal instance that follows the
+        # selection, so the viewport stays usable (and the maps
+        # stay visible) while it is up. The control dicts are
+        # filled when it is built; _image_maps_spin_shown holds
+        # the value each spin last showed, so a spin only ever
+        # writes a value the user actually changed (a stored
+        # value past a spin's finite ends, or finer than its
+        # decimals, is never clamped or rounded by a focus-out).
+        self._image_maps_dialog = None
+        self._image_maps_file_labels = {}
+        self._image_maps_choose_btns = {}
+        self._image_maps_clear_btns = {}
+        self._image_maps_spins = {}
+        self._image_maps_spin_shown = {}
+        self._image_maps_status = None
         # The centre-pane shortcuts (W/E/R/Q): the wheel disables
         # them while a text field inside it has focus, so typing
         # in the search box never switches the gizmo.
@@ -2591,8 +2608,18 @@ class MainWindow(QtWidgets.QMainWindow):
         untouched — the last-touched parameter persists across
         page switches and selection changes; only its value
         re-syncs from the material."""
+        # TX: the image-maps dialog follows the same syncs (a
+        # selection change, an undo, an open), even in the odd
+        # case it is up before the wheel ever opened.
+        if self._image_maps_dialog is not None \
+                and self._image_maps_dialog.isVisible():
+            self._refresh_image_maps_dialog()
         if self._wheel is None:
             return
+        # TX: image maps belong to a selected object, like every
+        # material slice. No selection, no button.
+        self._wheel.image_maps_button.setEnabled(
+            self._wheel_material()[0] is not None)
         self._wheel_model = self._wheel_model_dict()
         # PKL: loaded packs append their declared slices.
         self._pack_manager.extend_wheel_model(self._wheel_model)
@@ -3643,6 +3670,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._wheel.search_changed.connect(
                 self._on_wheel_search_changed)
             self._wheel.close_requested.connect(self._close_wheel)
+            self._wheel.image_maps_requested.connect(
+                self._open_image_maps)
             self._wheel.text_focus_changed.connect(
                 self._on_wheel_text_focus)
             self._wheel.dial.valueChanged.connect(
@@ -3664,6 +3693,417 @@ class MainWindow(QtWidgets.QMainWindow):
         self._clear_material_preview()
         self._wheel.close_wheel()
         self._viewport.setFocus()
+
+    # -- image maps (TX): dialog, picking, live preview --------------
+    def _open_image_maps(self):
+        """Open the image-maps dialog for the selected object.
+
+        Non-modal on purpose: the whole point is watching the
+        maps land on the object in the viewport, and orbiting to
+        check them, without closing anything first. The dialog
+        follows the selection (through _sync_wheel), so it never
+        shows another object's maps. Returns the dialog, or None
+        with no selection."""
+        obj, _mat = self._wheel_material()
+        if obj is None:
+            self.statusBar().showMessage("Select an object first")
+            return None
+        dialog = self._build_image_maps_dialog()
+        if not dialog.isVisible():
+            # Park it over the right side of the window, clear of
+            # most of the viewport, clamped onto the screen.
+            point = self.mapToGlobal(QtCore.QPoint(
+                max(0, self.width() - dialog.width() - 24), 48))
+            screen = self.screen()
+            if screen is not None:
+                area = screen.availableGeometry()
+                point.setX(min(max(area.left(), point.x()),
+                               area.right() - dialog.width()))
+                point.setY(min(max(area.top(), point.y()),
+                               area.bottom() - dialog.height()))
+            dialog.move(point)
+        # Clicks on the dialog are outside the wheel's rect, and
+        # the wheel swallows the click that dismisses it: without
+        # this, the first click on the dialog would close the
+        # wheel and do nothing else. Suspended while the dialog
+        # is up, restored when it closes. The pane shortcuts
+        # (W/E/R/Q) need no such care: they are scoped to the
+        # centre pane and its children, and the dialog is its own
+        # window, so typing in a spin can never fire them.
+        if self._wheel is not None:
+            self._wheel.suspend_outside_close(True)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    def _on_image_maps_closed(self):
+        if self._wheel is not None:
+            self._wheel.suspend_outside_close(False)
+
+    def _build_image_maps_dialog(self):
+        """Build (once) and refresh the image-maps dialog, and
+        return it unshown, so tests can drive every control with
+        no modal dialog anywhere. Seven map rows, one shared
+        placement for all of them, the cutout and glow numbers,
+        and a plain memory and warnings line. Sized to fit a
+        1366x768 screen with room for decorations."""
+        if self._image_maps_dialog is not None:
+            self._refresh_image_maps_dialog()
+            return self._image_maps_dialog
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle("Image maps")
+        dialog.setModal(False)
+        dialog.finished.connect(
+            lambda _result: self._on_image_maps_closed())
+        layout = QtWidgets.QVBoxLayout(dialog)
+        layout.setSpacing(6)
+        layout.addWidget(_help_label(
+            "Pick a PNG or JPG image for any row and it shows on "
+            "the selected object right away. Rows you leave empty "
+            "keep the material as it is. A saved scene keeps its "
+            "own copies in an assets/textures folder next to the "
+            "scene file, so the scene travels whole and your "
+            "original images stay where they are."))
+        labels = dict(image_maps_mod.MAP_LABELS)
+        grid = QtWidgets.QGridLayout()
+        grid.setSpacing(6)
+        grid.setHorizontalSpacing(14)
+        grid.setColumnStretch(1, 1)
+        for row, role in enumerate(image_maps_mod.MAP_ROLES):
+            name = QtWidgets.QLabel(
+                str(labels.get(role, role)).replace("&", "&&"))
+            grid.addWidget(name, row, 0)
+            file_label = QtWidgets.QLabel("None")
+            file_label.setMinimumWidth(180)
+            grid.addWidget(file_label, row, 1)
+            choose = QtWidgets.QPushButton("Choose…")
+            choose.clicked.connect(
+                lambda _checked=False, r=role:
+                self._choose_material_map(r))
+            grid.addWidget(choose, row, 2)
+            clear = QtWidgets.QPushButton("Clear")
+            clear.clicked.connect(
+                lambda _checked=False, r=role:
+                self._clear_material_map(r))
+            grid.addWidget(clear, row, 3)
+            self._image_maps_file_labels[role] = file_label
+            self._image_maps_choose_btns[role] = choose
+            self._image_maps_clear_btns[role] = clear
+        layout.addLayout(grid)
+
+        # One shared placement for every map (the core keeps no
+        # caps; a Qt spin needs finite ends, so these ends sit
+        # far past any real placement and only limit what the
+        # box can show). Scale may be negative, which flips the
+        # maps; zero is refused in the handler, since a spin
+        # cannot leave a hole in the middle of its range. Alpha
+        # cutoff is a real 0 to 1; emissive strength gets a wide
+        # top end for a hard glow.
+        def spin(key, low, high, decimals, step):
+            box = QtWidgets.QDoubleSpinBox()
+            box.setRange(low, high)
+            box.setDecimals(decimals)
+            box.setSingleStep(step)
+            box.setMinimumWidth(110)
+            box.valueChanged.connect(
+                lambda _value, k=key:
+                self._on_image_map_spin_changed(k))
+            box.editingFinished.connect(
+                lambda k=key: self._on_image_map_spin_finished(k))
+            self._image_maps_spins[key] = box
+            return box
+
+        layout.addWidget(QtWidgets.QLabel(
+            "Placement (all maps together)"))
+        place = QtWidgets.QGridLayout()
+        place.setSpacing(6)
+        place.addWidget(QtWidgets.QLabel("Offset X"), 0, 0)
+        place.addWidget(spin("offset_x", -100000.0, 100000.0,
+                             3, 0.05), 0, 1)
+        place.addWidget(QtWidgets.QLabel("Offset Y"), 0, 2)
+        place.addWidget(spin("offset_y", -100000.0, 100000.0,
+                             3, 0.05), 0, 3)
+        place.addWidget(QtWidgets.QLabel("Scale X"), 1, 0)
+        place.addWidget(spin("scale_x", -100000.0, 100000.0,
+                             3, 0.1), 1, 1)
+        place.addWidget(QtWidgets.QLabel("Scale Y"), 1, 2)
+        place.addWidget(spin("scale_y", -100000.0, 100000.0,
+                             3, 0.1), 1, 3)
+        place.addWidget(QtWidgets.QLabel("Rotation (degrees)"), 2, 0)
+        place.addWidget(spin("rotation", -3600.0, 3600.0,
+                             2, 1.0), 2, 1)
+        layout.addLayout(place)
+        layout.addWidget(_help_label(
+            "Offset slides the maps across the surface. Scale 2 "
+            "repeats them twice as often, 0.5 spreads one copy "
+            "wider, and a negative scale flips them. Rotation "
+            "turns them, in degrees."))
+        numbers = QtWidgets.QGridLayout()
+        numbers.setSpacing(6)
+        numbers.addWidget(QtWidgets.QLabel("Alpha cutoff"), 0, 0)
+        numbers.addWidget(spin("alpha_cutoff", 0.0, 1.0,
+                               3, 0.05), 0, 1)
+        numbers.addWidget(QtWidgets.QLabel("Emissive strength"), 0, 2)
+        numbers.addWidget(spin("emissive_strength", 0.0, 1000.0,
+                               2, 0.1), 0, 3)
+        layout.addLayout(numbers)
+        layout.addWidget(_help_label(
+            "Alpha cutoff is how see-through a spot must be "
+            "before it is cut away entirely, like the holes in a "
+            "leaf picture. Emissive strength is how hard the "
+            "emissive map glows."))
+        self._image_maps_status = QtWidgets.QLabel("")
+        self._image_maps_status.setWordWrap(True)
+        layout.addWidget(self._image_maps_status)
+        row = QtWidgets.QHBoxLayout()
+        row.addStretch(1)
+        close = QtWidgets.QPushButton("Close")
+        close.clicked.connect(dialog.close)
+        row.addWidget(close)
+        layout.addLayout(row)
+        dialog.resize(660, 600)
+        self._image_maps_dialog = dialog
+        self._refresh_image_maps_dialog()
+        return dialog
+
+    def _image_map_spin_value(self, mat, key):
+        """The stored number one dialog spin shows, defaults and
+        all, read through the core's own normalizing."""
+        if key == "alpha_cutoff":
+            return image_maps_mod.map_number(
+                mat.get("alpha_cutoff"),
+                image_maps_mod.DEFAULT_ALPHA_CUTOFF, 0.0, 1.0)
+        if key == "emissive_strength":
+            return image_maps_mod.map_number(
+                mat.get("emissive_strength"),
+                image_maps_mod.DEFAULT_EMISSIVE_STRENGTH, 0.0)
+        transform = image_maps_mod.normalize_map_transform(
+            mat.get("map_transform"))
+        if key == "rotation":
+            return float(transform["rotation"])
+        group, axis = key.rsplit("_", 1)
+        return float(transform[group][0 if axis == "x" else 1])
+
+    def _refresh_image_maps_dialog(self):
+        """Show the selected material exactly as stored: file
+        names or None, Clear only where a map is set, every spin
+        on its stored number, everything disabled with no
+        selection. Writes nothing and pushes no undo step."""
+        if self._image_maps_dialog is None:
+            return
+        obj, mat = self._wheel_material()
+        maps = image_maps_mod.normalize_maps(mat.get("maps"))
+        for role, file_label in self._image_maps_file_labels.items():
+            path = maps.get(role)
+            file_label.setText(
+                os.path.basename(path) if path else "None")
+            file_label.setToolTip(path or "")
+            self._image_maps_choose_btns[role].setEnabled(
+                obj is not None)
+            self._image_maps_clear_btns[role].setEnabled(
+                obj is not None and bool(path))
+        for key, box in self._image_maps_spins.items():
+            box.blockSignals(True)
+            box.setValue(self._image_map_spin_value(mat, key))
+            box.blockSignals(False)
+            # What the box shows can differ from what is stored
+            # (finite ends, shown decimals). Remember the shown
+            # value: only a change away from it ever writes.
+            self._image_maps_spin_shown[key] = box.value()
+            box.setEnabled(obj is not None)
+        self._update_image_maps_status()
+
+    def _update_image_maps_status(self):
+        if self._image_maps_status is None:
+            return
+        if self._wheel_material()[0] is None:
+            self._image_maps_status.setText("Select an object first.")
+            return
+        lines = []
+        memory = getattr(self._viewport, "map_memory_bytes", None)
+        if callable(memory):
+            size = memory()
+            shown = ("%.1f MB" % (size / (1024 * 1024))
+                     if size >= 1024 * 1024
+                     else "%d KB" % round(size / 1024))
+            lines.append(
+                f"Image maps loaded in the viewport: {shown}.")
+        warnings = getattr(self._viewport, "map_warnings", None)
+        if callable(warnings):
+            lines.extend(str(warning) for warning in warnings())
+        self._image_maps_status.setText("\n".join(lines))
+
+    def _choose_material_map(self, role):
+        """The file picker for one map row. Nothing is picked by
+        default, and cancelling changes nothing at all."""
+        if self._wheel_material()[0] is None:
+            self.statusBar().showMessage("Select an object first")
+            return False
+        label = dict(image_maps_mod.MAP_LABELS).get(role, role)
+        if self._wheel is not None:
+            self._wheel.suspend_outside_close(True)
+        try:
+            path, _filter = QtWidgets.QFileDialog.getOpenFileName(
+                self._image_maps_dialog or self,
+                f"Choose {label} image", "",
+                "Images (*.png *.jpg *.jpeg)")
+        finally:
+            # Back to how the dialog left it: suspended while the
+            # maps dialog is up, live again when it is not.
+            if self._wheel is not None:
+                self._wheel.suspend_outside_close(
+                    self._image_maps_dialog is not None
+                    and self._image_maps_dialog.isVisible())
+        if not path:
+            return False
+        return self._set_material_map(role, path)
+
+    def _set_material_map(self, role, path):
+        """Set one image map on the selected object. Dialog-free,
+        so tests drive it directly. One undo step for a real
+        change, none for a refusal or the map already set, and
+        the viewport repaints at once. A saved scene gets its
+        own copy under assets/textures (the original is never
+        touched); an unsaved scene remembers the full path and
+        the save makes it portable. Returns True on a change."""
+        obj, _mat = self._wheel_material()
+        if obj is None or role not in image_maps_mod.MAP_ROLES \
+                or not path:
+            return False
+        if os.path.splitext(str(path))[1].lower() \
+                not in (".png", ".jpg", ".jpeg"):
+            self.statusBar().showMessage(
+                "Image maps are PNG or JPG pictures")
+            return False
+        if not os.path.isfile(path):
+            self.statusBar().showMessage(
+                f"Image not found: {os.path.basename(str(path))}")
+            return False
+        scene_dir = self._scene_base_path()
+        if scene_dir:
+            try:
+                stored = image_maps_mod.copy_map_asset(path, scene_dir)
+            except OSError as exc:
+                self.statusBar().showMessage(
+                    f"The image could not be copied into the "
+                    f"scene folder ({exc})")
+                return False
+        else:
+            stored = os.path.abspath(path)
+        mat = obj.setdefault("material", {})
+        maps = image_maps_mod.normalize_maps(mat.get("maps"))
+        # Roughness and metalness maps multiply their number, and
+        # the default metalness number is 0, so leaving the number
+        # alone would hide a map the user just picked. Picking one
+        # of those two maps sets its number to 1.0 in the same undo
+        # step, so the picture shows at full strength and one undo
+        # brings both back. The user can dial it down after.
+        factor_role = role if role in ("roughness", "metalness") \
+            else None
+        if maps.get(role) == stored and (
+                factor_role is None
+                or image_maps_mod.map_number(
+                    mat.get(factor_role), 0.0) == 1.0):
+            return False
+        self._clear_material_preview()
+        self._push_undo()
+        maps[role] = stored
+        mat["maps"] = maps
+        if factor_role is not None:
+            mat[factor_role] = 1.0
+        self._viewport.update()
+        if self._image_maps_dialog is not None:
+            self._refresh_image_maps_dialog()
+            # The viewport loads the picture on its next paint;
+            # read the memory and warnings line again once that
+            # paint has happened, so it tells the new truth.
+            QtCore.QTimer.singleShot(0, self._update_image_maps_status)
+        label = dict(image_maps_mod.MAP_LABELS).get(role, role)
+        self.statusBar().showMessage(
+            f"{label} map set to {os.path.basename(stored)}")
+        return True
+
+    def _clear_material_map(self, role):
+        """Clear one image map. Dialog-free, one undo step for a
+        real change, none when the row was already empty. The
+        copied file stays in the scene folder; only the material
+        stops pointing at it. Returns True on a change."""
+        obj, _mat = self._wheel_material()
+        if obj is None or role not in image_maps_mod.MAP_ROLES:
+            return False
+        mat = obj.setdefault("material", {})
+        maps = image_maps_mod.normalize_maps(mat.get("maps"))
+        if role not in maps:
+            return False
+        self._clear_material_preview()
+        self._push_undo()
+        del maps[role]
+        mat["maps"] = maps
+        self._viewport.update()
+        if self._image_maps_dialog is not None:
+            self._refresh_image_maps_dialog()
+            QtCore.QTimer.singleShot(0, self._update_image_maps_status)
+        label = dict(image_maps_mod.MAP_LABELS).get(role, role)
+        self.statusBar().showMessage(f"{label} map cleared")
+        return True
+
+    def _on_image_map_spin_changed(self, key):
+        """A dialog spin moved: write it into the material at
+        once, so the viewport previews it live, under the same
+        live-edit snapshot the inspector spins use. Only a value
+        the user actually changed writes (see the shown values),
+        and a zero scale never does."""
+        if self._refreshing:
+            return False
+        obj, _mat = self._wheel_material()
+        box = self._image_maps_spins.get(key)
+        if obj is None or box is None:
+            return False
+        value = box.value()
+        if value == self._image_maps_spin_shown.get(key):
+            return False
+        if key in ("scale_x", "scale_y") and value == 0.0:
+            self.statusBar().showMessage(
+                "Map scale cannot be 0. Use a small number, or a "
+                "negative number to flip the maps.")
+            return False
+        mat = obj.setdefault("material", {})
+        if self._image_map_spin_value(mat, key) == value:
+            self._image_maps_spin_shown[key] = value
+            return False
+        self._clear_material_preview()
+        self._arm_live_edit()
+        if key in ("alpha_cutoff", "emissive_strength"):
+            mat[key] = value
+        else:
+            transform = image_maps_mod.normalize_map_transform(
+                mat.get("map_transform"))
+            transform = {
+                "offset": list(transform["offset"]),
+                "scale": list(transform["scale"]),
+                "rotation": float(transform["rotation"]),
+            }
+            if key == "rotation":
+                transform["rotation"] = value
+            else:
+                group, axis = key.rsplit("_", 1)
+                transform[group][0 if axis == "x" else 1] = value
+            mat["map_transform"] = transform
+        self._image_maps_spin_shown[key] = value
+        self._viewport.update()
+        return True
+
+    def _on_image_map_spin_finished(self, key):
+        """Editing finished on one spin: apply whatever it shows
+        (a typed value can land here without a change signal),
+        then commit the live edit, so the whole gesture is
+        exactly one undo step, and none at all when nothing
+        changed. The refresh puts a refused zero scale back to
+        the stored number."""
+        self._on_image_map_spin_changed(key)
+        self._commit_live_edit()
+        self._refresh_image_maps_dialog()
 
     def _on_wheel_page_changed(self, _key):
         # A page switch shows that page's slices; the centre dial
@@ -4586,12 +5026,71 @@ class MainWindow(QtWidgets.QMainWindow):
         # UI5 (U31): what is on screen now is what is on disk.
         self.setWindowModified(False)
 
+    def _write_scene(self, path):
+        """The one writing path behind Save and Save As (TX).
+        Image maps are made portable first, so a map picked
+        while the scene was unsaved (remembered by its full
+        path) is copied into assets/textures next to the scene
+        and stored relative, and the file on disk never points
+        back at the original. Returns the core's plain warnings
+        (a map whose picture is gone, say); the caller puts them
+        in the status bar. Making maps portable is part of
+        saving, not an edit, so it pushes no undo step."""
+        scene_dir = os.path.dirname(os.path.abspath(path))
+        old_dir = self._scene_base_path()
+        if old_dir and old_dir != scene_dir:
+            # Save As into another folder: a map already stored
+            # relative points into the OLD folder, which the core
+            # cannot know about from the new one alone. Point
+            # each one that still exists at its real file first,
+            # so the portable step copies it across like any
+            # other full path. A missing one stays as stored and
+            # comes back as a warning.
+            for obj in self.scene.get("objects", []):
+                mat = obj.get("material")
+                if not isinstance(mat, dict):
+                    continue
+                maps = image_maps_mod.normalize_maps(mat.get("maps"))
+                changed = False
+                for role, stored in maps.items():
+                    if not os.path.isabs(stored):
+                        real = os.path.join(old_dir, stored)
+                        if os.path.isfile(real):
+                            maps[role] = real
+                            changed = True
+                if changed:
+                    mat["maps"] = maps
+        warnings = list(image_maps_mod.make_maps_portable(
+            self.scene, scene_dir) or [])
+        save_scene(self.scene, path)
+        # The relative maps now resolve against this folder. The
+        # viewport has no base-path setter, and set_scene would
+        # reset the camera, the selection, and the frame just
+        # because the user saved, so its base path is re-pointed
+        # directly. Cached mesh files keep the paths they loaded
+        # from, which is the standing Save As behaviour.
+        self._viewport._base_path = scene_dir
+        self._viewport.update()
+        if self._image_maps_dialog is not None:
+            self._refresh_image_maps_dialog()
+        return warnings
+
+    @staticmethod
+    def _saved_message(message, warnings):
+        if not warnings:
+            return message
+        text = f"{message}. {warnings[0]}"
+        if len(warnings) > 1:
+            text += f" ({len(warnings) - 1} more map warnings)"
+        return text
+
     def _save_scene(self):
         """Save to the current path, or Save As when there is none.
         Returns True when the scene was actually written."""
         if self.scene_path:
-            save_scene(self.scene, self.scene_path)
-            self.statusBar().showMessage("Saved")
+            warnings = self._write_scene(self.scene_path)
+            self.statusBar().showMessage(
+                self._saved_message("Saved", warnings))
             self.setWindowModified(False)
             return True
         return self._save_scene_as()
@@ -4605,9 +5104,10 @@ class MainWindow(QtWidgets.QMainWindow):
             return False
         if not path.endswith(".json"):
             path += ".json"
-        save_scene(self.scene, path)
+        warnings = self._write_scene(path)
         self.scene_path = path
-        self.statusBar().showMessage(f"Saved to {os.path.basename(path)}")
+        self.statusBar().showMessage(self._saved_message(
+            f"Saved to {os.path.basename(path)}", warnings))
         self.setWindowModified(False)
         return True
 

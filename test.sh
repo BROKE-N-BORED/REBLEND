@@ -47,7 +47,8 @@ run "A2 headless" \
   test_light_engine.UpdaterTests test_light_engine.PackTests \
   test_light_engine.MeshEditTests test_light_engine.ShadingModeTests \
   test_light_engine.MeshConstructionTests \
-  test_light_engine.MeshPrecisionTests
+  test_light_engine.MeshPrecisionTests \
+  test_light_engine.ImageMapTests
 run "B2 headless" \
   test_light_engine.ObjImportTests test_light_engine.GlbImportTests \
   test_light_engine.ObjExportTests test_light_engine.GlbExportTests \
@@ -160,6 +161,16 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
     test_light_engine.QtMeshPrecisionTests.test_local_axes_and_pivots_under_rotation \
     test_light_engine.QtMeshPrecisionTests.test_snap_normals_and_shading_actions \
     test_light_engine.QtMeshPrecisionTests.test_prop_workflow_save_reload_export
+  run "C36a QtImageMap first 4" \
+    test_light_engine.QtImageMapTests.test_all_seven_roles_on_one_object_each_change_pixels \
+    test_light_engine.QtImageMapTests.test_cutoff_glow_strength_and_shared_placement \
+    test_light_engine.QtImageMapTests.test_no_maps_unchanged_and_missing_checker_named \
+    test_light_engine.QtImageMapTests.test_quality_downscales_upload_only_and_jpg_loads
+  run "C36b QtImageMap remaining 4" \
+    test_light_engine.QtImageMapTests.test_dialog_from_wheel_rows_defaults_no_scene_change \
+    test_light_engine.QtImageMapTests.test_pick_factor_fix_clear_and_one_undo_each \
+    test_light_engine.QtImageMapTests.test_dialog_spins_live_one_undo_and_zero_scale_refused \
+    test_light_engine.QtImageMapTests.test_unsaved_pick_saves_portable_and_reloads_mapped
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

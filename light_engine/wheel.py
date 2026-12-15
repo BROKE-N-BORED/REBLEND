@@ -15,8 +15,11 @@ Layout, top to bottom:
   * the centre dial: the R3 Dial component, showing the last-touched
     parameter; it persists across page switches
   * a bottom row: Save (PO10's home, disabled until the saved
-    library lands) + Close, with a slot a pack can add a button to
-    (PO8 Surprise plugs in here when installed — §9)
+    library lands), Image maps (TX: the window's image-map
+    dialog) + Close, with a slot a pack can add a button to
+    (PO8 Surprise plugs in here when installed — §9). The Image
+    maps button is the base app's own, so it sits beside the
+    pack slot, never in it: the slot stays empty with no pack.
 
 There is NO slice cap anywhere (the caps rule): the Style page
 holds all 20 styles plus None on one ring. A click picks; arrows
@@ -471,6 +474,9 @@ class Wheel(QtWidgets.QWidget):
     slice_hover_cleared = QtCore.Signal()
     search_changed = QtCore.Signal(str)
     save_requested = QtCore.Signal()
+    # TX: the Image maps button. The wheel stays dumb about
+    # materials; the window owns the dialog and the apply logic.
+    image_maps_requested = QtCore.Signal()
     close_requested = QtCore.Signal()
     # True while a text field inside the wheel has focus — the window
     # disables the pane shortcuts (W/E/R/Q) so typing "wood" in the
@@ -547,6 +553,18 @@ class Wheel(QtWidgets.QWidget):
             "Saved materials arrive with the saved library (PO10)")
         self._save_btn.clicked.connect(self.save_requested.emit)
         bottom_layout.addWidget(self._save_btn)
+        # TX: image maps for the selected material. Its own
+        # button beside the pack slot (not in it, so packs keep
+        # the whole slot and the slot stays empty with no pack).
+        # The window enables it only while an object is selected.
+        self._image_maps_btn = QtWidgets.QPushButton(
+            "Image maps", bottom)
+        self._image_maps_btn.setToolTip(
+            "Pick image maps for the selected object, like a "
+            "photo for its color or bumps")
+        self._image_maps_btn.clicked.connect(
+            self.image_maps_requested.emit)
+        bottom_layout.addWidget(self._image_maps_btn)
         # The pack slot: empty now. When the Surprise add-on (PO8)
         # is installed, the pack loader adds its button here via
         # add_bottom_button; the base never shows one on its own.
@@ -588,6 +606,10 @@ class Wheel(QtWidgets.QWidget):
     @property
     def save_button(self):
         return self._save_btn
+
+    @property
+    def image_maps_button(self):
+        return self._image_maps_btn
 
     @property
     def close_button(self):

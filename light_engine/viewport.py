@@ -67,6 +67,18 @@ scene data, and full_quality() forces Shaded as well as level 0, so
 every render and export is full Shaded quality whatever the
 viewport is showing.
 
+Image PBR maps (TX): the shaded pass also binds a material's seven
+image maps (image_maps.py) on texture units 2-8, loaded with QImage
+and cached by path, file stamp, quality bucket, and colour/data kind.
+Level 0 and every export upload the original pixels; lower quality
+rungs upload a downscaled copy and the file on disk is never touched.
+A missing or unreadable image draws a magenta/black checker in that
+role and lands in map_warnings() in plain words — visible, named,
+never a crash and never a silent grey. Base level only, linear
+filtering, repeat wrapping: mipmaps, anisotropy, and a disk cache are
+TX2's, not quietly half-done here. Solid, Matcap, and Wireframe read
+no maps at all.
+
 Units are cm, z-up.
 """
 from __future__ import annotations
@@ -88,6 +100,7 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 import shiboken6
 
 from . import animation as anim_mod
+from . import image_maps as image_maps_mod
 from . import meshfile as meshfile_mod
 from . import meshedit as meshedit_mod
 from . import particles as particles_mod
@@ -148,6 +161,23 @@ GL_DEPTH_ATTACHMENT = 0x8D00
 GL_FRAMEBUFFER_COMPLETE = 0x8CD5
 GL_NONE = 0x0
 GL_POLYGON_OFFSET_FILL = 0x8037
+GL_MAX_TEXTURE_SIZE = 0x0D33
+
+# Image maps (TX): texture units 2-8, one per role in MAP_ROLES order
+# — the procedural texture keeps unit 0 and the shadow map unit 1, so
+# nothing that already worked moves. The sampler and flag uniform
+# names the pbr_lite shader declares, keyed by the same roles.
+MAP_TEXTURE_UNITS = {role: 2 + i
+                     for i, role in enumerate(image_maps_mod.MAP_ROLES)}
+MAP_SAMPLER_UNIFORMS = {
+    "base_color": "uMapBaseColor", "normal": "uMapNormal",
+    "roughness": "uMapRoughness", "metalness": "uMapMetalness",
+    "ao": "uMapAO", "alpha": "uMapAlpha", "emissive": "uMapEmissive"}
+MAP_FLAG_UNIFORMS = {
+    "base_color": "uHasBaseColorMap", "normal": "uHasNormalMap",
+    "roughness": "uHasRoughnessMap", "metalness": "uHasMetalnessMap",
+    "ao": "uHasAOMap", "alpha": "uHasAlphaMap",
+    "emissive": "uHasEmissiveMap"}
 
 # Interleaved object VBO layout: position (3) + normal (3) + uv (2).
 VERTEX_STRIDE = 32
@@ -411,6 +441,22 @@ class Viewport(QOpenGLWidget):
         # and never need this hook.
         self._indexed = set()
         self._textures = {}  # (texture name, base color, params, bond) -> QOpenGLTexture
+        # Image maps (TX): _map_textures caches one uploaded texture
+        # per (resolved path, file stamp, quality bucket, colour/data
+        # kind) — the stamp means an image edited on disk reloads on
+        # the next paint, the bucket means each quality rung keeps its
+        # own copy, and the kind means one file can serve as a colour
+        # map and a data map without the two ever being confused.
+        # Each entry is the dict _ensure_map_texture builds (texture,
+        # measured bytes, problem, sizes). _map_placeholder is the one
+        # shared magenta/black checker every missing or unreadable
+        # image draws as. _map_warnings is the plain-words list from
+        # the last shaded draw. _gl_max_texture_size is the hardware's
+        # own limit, asked once with a context current.
+        self._map_textures = {}
+        self._map_placeholder = None
+        self._map_warnings = []
+        self._gl_max_texture_size = None
         # Hover-preview (UI12): (object id, material overrides) or
         # None. While set, that one object renders with the
         # overrides instead of its stored material; the scene is
@@ -755,6 +801,11 @@ class Viewport(QOpenGLWidget):
         for _key, entry in self._wireframes.values():
             self._destroy_wireframe(entry)
         self._wireframes = {}
+        # A new scene drops the old scene's image maps too (TX): the
+        # context is current here, and a long session must not hold
+        # every texture it ever opened. The mtime-keyed cache rebuilds
+        # what the new scene actually uses on its first paint.
+        self._destroy_map_textures()
         if made_current:
             try:
                 self.doneCurrent()
@@ -1284,6 +1335,7 @@ class Viewport(QOpenGLWidget):
             except Exception:
                 pass
         self._textures = {}
+        self._destroy_map_textures()
         if self._shadow_fbo is not None:
             try:
                 self._shadow_fbo.destroy()
@@ -1469,6 +1521,235 @@ class Viewport(QOpenGLWidget):
         tex.setWrapMode(QOpenGLTexture.Repeat)
         self._textures[key] = tex
         return tex
+
+    # -- image maps (TX) -------------------------------------------------
+    def map_warnings(self):
+        """Plain-words warnings from the last shaded draw: a missing
+        or unreadable image, an image past the graphics card's own
+        size limit, a very large upload. Empty when every map loaded
+        clean. The window shows these; nothing here refuses to draw."""
+        return list(self._map_warnings)
+
+    def map_memory_bytes(self):
+        """Measured graphics memory the uploaded image maps hold right
+        now: RGBA bytes of every cached upload (each quality bucket
+        counted, because each is really on the card), plus the shared
+        checker when it exists. Not file sizes — a small PNG can
+        decode to a huge image, and this is the number that matters."""
+        total = sum(entry["bytes"] for entry in self._map_textures.values())
+        if self._map_placeholder is not None:
+            total += image_maps_mod.map_memory_bytes(64, 64)
+        return total
+
+    def _destroy_map_textures(self):
+        """Destroy every uploaded image map and the checker. Caller
+        must have the GL context current, as with _destroy_entry.
+        Entries can share the checker, so each texture object is
+        destroyed once."""
+        seen = set()
+        textures = [entry["texture"]
+                    for entry in self._map_textures.values()]
+        textures.append(self._map_placeholder)
+        for tex in textures:
+            if tex is None or id(tex) in seen:
+                continue
+            seen.add(id(tex))
+            try:
+                tex.destroy()
+            except Exception:
+                pass
+        self._map_textures = {}
+        self._map_placeholder = None
+        self._map_warnings = []
+
+    def _map_checker(self):
+        """The shared missing-image checker: magenta and black, the
+        colours every 3D tool uses for "this texture is not there",
+        because no real material looks like it by accident. It reads
+        in every role — magenta/black albedo, a hard normal swing,
+        rough against smooth, lit against cut away — so a broken data
+        map is as visible as a broken colour one. Nearest filtering,
+        so the squares stay squares."""
+        if self._map_placeholder is not None:
+            return self._map_placeholder
+        img = QtGui.QImage(64, 64, QtGui.QImage.Format_RGBA8888)
+        for y in range(64):
+            for x in range(64):
+                magenta = (x // 8 + y // 8) % 2 == 0
+                img.setPixelColor(
+                    x, y, QtGui.QColor(255, 0, 255, 255) if magenta
+                    else QtGui.QColor(0, 0, 0, 255))
+        tex = QOpenGLTexture(img, QOpenGLTexture.DontGenerateMipMaps)
+        tex.setMinificationFilter(QOpenGLTexture.Nearest)
+        tex.setMagnificationFilter(QOpenGLTexture.Nearest)
+        tex.setWrapMode(QOpenGLTexture.Repeat)
+        self._map_placeholder = tex
+        return tex
+
+    def _max_texture_size(self):
+        """The graphics card's own largest texture, asked once. A
+        driver that will not say gets 8192 — every OpenGL 3.3 card
+        clears that, and guessing low only downscales an upload with
+        a warning, never the file."""
+        if self._gl_max_texture_size is None:
+            size = 0
+            try:
+                size = int(self._gl.glGetIntegerv(GL_MAX_TEXTURE_SIZE))
+            except Exception:
+                size = 0
+            self._gl_max_texture_size = size if size > 0 else 8192
+        return self._gl_max_texture_size
+
+    def _ensure_map_texture(self, role, stored_path):
+        """The uploaded texture entry for one map, cached by resolved
+        path + file stamp (mtime and size) + quality bucket +
+        colour/data kind. PNG and JPG load through QImage, whatever
+        else Qt reads loads the same way, and a file Qt cannot read is
+        a checker and a warning, never a crash.
+
+        Level 0 (and every export, which forces it) uploads the
+        original pixels. A lower quality rung uploads a downscaled
+        copy — the file on disk is never touched, so the detail comes
+        back the moment the quality does. The one hard limit is the
+        hardware's own maximum texture size: past it the upload
+        shrinks to fit and says so, because the card would refuse the
+        texture outright. Nothing else caps or refuses: a huge map
+        uploads huge, with a plain warning about its memory.
+
+        Base level only with linear filtering and repeat wrapping.
+        Mipmaps, anisotropy, and a disk cache are TX2's work; a
+        minification filter that named mipmaps this upload does not
+        have would be a lie the driver answers with black."""
+        resolved = image_maps_mod.resolve_map_path(stored_path,
+                                                   self._base_path)
+        try:
+            stat = os.stat(resolved)
+            stamp = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            stamp = None
+        level = 0 if self._quality_override else self._quality_level
+        bucket = image_maps_mod.upload_scale_for_quality(level)
+        kind = "color" if role in image_maps_mod.COLOR_ROLES else "data"
+        key = (os.path.abspath(resolved), stamp, bucket, kind)
+        entry = self._map_textures.get(key)
+        if entry is not None:
+            return entry
+        entry = {"texture": None, "bytes": 0, "problem": None,
+                 "original_size": None, "upload_size": None,
+                 "hardware_limited": False}
+        img = QtGui.QImage(resolved) if stamp is not None \
+            else QtGui.QImage()
+        if img.isNull():
+            entry["problem"] = "missing" if stamp is None else "unreadable"
+            entry["texture"] = self._map_checker()
+            self._map_textures[key] = entry
+            return entry
+        img = img.convertToFormat(QtGui.QImage.Format_RGBA8888)
+        width, height = img.width(), img.height()
+        entry["original_size"] = (width, height)
+        up_w = max(1, round(width * bucket))
+        up_h = max(1, round(height * bucket))
+        limit = self._max_texture_size()
+        if up_w > limit or up_h > limit:
+            factor = min(limit / up_w, limit / up_h)
+            up_w = max(1, int(up_w * factor))
+            up_h = max(1, int(up_h * factor))
+            entry["hardware_limited"] = True
+        if (up_w, up_h) != (width, height):
+            img = img.scaled(up_w, up_h, QtCore.Qt.IgnoreAspectRatio,
+                             QtCore.Qt.SmoothTransformation)
+        # QImage row 0 is the top of the picture; OpenGL v=0 is the
+        # first row uploaded, and Reblend's UVs put v=0 at the bottom
+        # of a face (geometry.py: a plane's -y edge, a cylinder's low
+        # ring). Flipping here is what makes a photograph stand the
+        # right way up. The procedural textures never flip — a baked
+        # pattern has no up to get wrong.
+        img = img.mirrored(False, True)
+        tex = QOpenGLTexture(img, QOpenGLTexture.DontGenerateMipMaps)
+        tex.setMinificationFilter(QOpenGLTexture.Linear)
+        tex.setMagnificationFilter(QOpenGLTexture.Linear)
+        tex.setWrapMode(QOpenGLTexture.Repeat)
+        if not tex.isCreated():
+            entry["problem"] = "unreadable"
+            entry["texture"] = self._map_checker()
+            self._map_textures[key] = entry
+            return entry
+        entry["texture"] = tex
+        entry["upload_size"] = (up_w, up_h)
+        entry["bytes"] = image_maps_mod.map_memory_bytes(up_w, up_h)
+        self._map_textures[key] = entry
+        return entry
+
+    @staticmethod
+    def _map_entry_warnings(role, stored_path, entry):
+        """The plain words for one map entry, said for the role it is
+        serving — one cached file can serve two roles, and each row
+        the user set deserves its own sentence."""
+        label = image_maps_mod.MAP_LABELS[role]
+        if entry["problem"] == "missing":
+            return [f"The {label} image is missing ({stored_path}), "
+                    f"so a magenta checker stands in for it."]
+        if entry["problem"] == "unreadable":
+            return [f"The {label} image could not be read "
+                    f"({stored_path}), so a magenta checker stands "
+                    f"in for it."]
+        warnings = []
+        if entry["hardware_limited"]:
+            ow, oh = entry["original_size"]
+            uw, uh = entry["upload_size"]
+            warnings.append(
+                f"The {label} image is {ow}x{oh}, past what this "
+                f"graphics card can hold in one texture, so "
+                f"{uw}x{uh} was uploaded. The file itself is "
+                f"unchanged.")
+        if entry["bytes"] > image_maps_mod.LARGE_MAP_MEMORY_BYTES:
+            warnings.append(
+                f"The {label} image takes "
+                f"{entry['bytes'] / (1024 * 1024):.0f} MB on the "
+                f"graphics card. It is being used as it is; a smaller "
+                f"image would leave more room.")
+        return warnings
+
+    def _bind_material_maps(self, gl, prog, mat, warnings):
+        """Bind one material's image maps and set every map uniform,
+        on every draw — uniforms persist across draws, so a mapped
+        object after an unmapped one (or the reverse) must never
+        inherit a flag. Returns the normalized maps dict, so the
+        caller knows a base colour map is present. Leaves texture
+        unit 0 active, where the procedural bind expects to land.
+        The material is the possibly preview-merged dict, so a hover
+        preview carrying maps previews them for real."""
+        maps = image_maps_mod.normalize_maps(mat.get("maps"))
+        transform = image_maps_mod.normalize_map_transform(
+            mat.get("map_transform"))
+        prog.setUniformValue("uMapOffset",
+                             QtGui.QVector2D(*transform["offset"]))
+        prog.setUniformValue("uMapScale",
+                             QtGui.QVector2D(*transform["scale"]))
+        _set_scalar(gl, prog, "uMapRotation",
+                    math.radians(transform["rotation"]))
+        _set_scalar(gl, prog, "uAlphaCutoff",
+                    image_maps_mod.map_number(
+                        mat.get("alpha_cutoff"),
+                        image_maps_mod.DEFAULT_ALPHA_CUTOFF, 0.0, 1.0))
+        _set_scalar(gl, prog, "uEmissiveStrength",
+                    image_maps_mod.map_number(
+                        mat.get("emissive_strength"),
+                        image_maps_mod.DEFAULT_EMISSIVE_STRENGTH, 0.0))
+        for role in image_maps_mod.MAP_ROLES:
+            path = maps.get(role)
+            if path is None:
+                _set_scalar(gl, prog, MAP_FLAG_UNIFORMS[role], 0)
+                continue
+            entry = self._ensure_map_texture(role, path)
+            gl.glActiveTexture(GL_TEXTURE0 + MAP_TEXTURE_UNITS[role])
+            entry["texture"].bind()
+            _set_scalar(gl, prog, MAP_FLAG_UNIFORMS[role], 1)
+            for warning in self._map_entry_warnings(role, path, entry):
+                if warning not in warnings:
+                    warnings.append(warning)
+        gl.glActiveTexture(GL_TEXTURE0)
+        return maps
 
     def span(self):
         if not self._scene or not self._scene["objects"]:
@@ -2338,6 +2619,14 @@ class Viewport(QOpenGLWidget):
         prog.setUniformValue("uView", view)
         _set_scalar(gl, prog, "uTex", 0)
         _set_scalar(gl, prog, "uExposure", self._exposure)
+        # Image maps (TX): each sampler on its own unit, set once for
+        # the pass; the per-object flags decide what actually samples.
+        # Warnings collect across the draw and land in map_warnings()
+        # at the end, so the list always describes the last shaded
+        # frame, not every frame since launch.
+        for role, unit in MAP_TEXTURE_UNITS.items():
+            _set_scalar(gl, prog, MAP_SAMPLER_UNIFORMS[role], unit)
+        map_warnings = []
         self._light_uniforms(prog)
         # Shadow map on texture unit 1 (T5); material textures stay
         # on unit 0. With no shadow map (build failed), the light
@@ -2406,7 +2695,12 @@ class Viewport(QOpenGLWidget):
                 and light_space is not None \
                 and self._shadow_tex is not None
             _set_scalar(gl, prog, "uUseShadow", 1 if receive else 0)
-            if texture and texture != "none":
+            # Image maps (TX), from the same possibly preview-merged
+            # material. A base colour map replaces the albedo in the
+            # shader, so the procedural style is not even baked while
+            # one is present; every other role rides over the style.
+            maps = self._bind_material_maps(gl, prog, mat, map_warnings)
+            if texture and texture != "none" and "base_color" not in maps:
                 self._ensure_texture(
                     texture, mat.get("base_color", "#b0b0b0"),
                     mat.get("params"), mat.get("layout")).bind()
@@ -2421,6 +2715,7 @@ class Viewport(QOpenGLWidget):
             else:
                 gl.glDrawArrays(GL_TRIANGLES, 0, count)
             vao.release()
+        self._map_warnings = map_warnings
         prog.release()
 
     # -- particles (T17) ---------------------------------------------------

@@ -40,6 +40,16 @@ Scene JSON (format v2, T6):
                                         style's default and an old
                                         scene's {} renders exactly
                                         as before),
+                                 "maps": {role: path} (TX — image
+                                        PBR maps, see image_maps.py;
+                                        {} in old scenes),
+                                 "map_transform": {"offset": [0, 0],
+                                        "scale": [1, 1], "rotation": 0.0}
+                                        (TX — one UV transform shared
+                                        by every map, rotation in
+                                        degrees),
+                                 "alpha_cutoff": 0.5,
+                                 "emissive_strength": 1.0 (TX),
                                  "density": 1.0, "friction": 0.5,
                                  "restitution": 0.3 (T19 — physics, see
                                  Design 8; missing in old scenes,
@@ -70,6 +80,9 @@ import os
 import uuid
 
 from .geometry import default_params
+from .image_maps import (DEFAULT_ALPHA_CUTOFF, DEFAULT_EMISSIVE_STRENGTH,
+                         map_number, normalize_map_transform,
+                         normalize_maps)
 from .textures import (LEGACY_TEXTURE_MAP, STYLES, resolve_layout,
                         style_look)
 
@@ -81,6 +94,12 @@ MATERIAL_DEFAULTS = {"base_color": "#b0b0b0", "roughness": 0.6,
                      "texture": "none", "params": {},
                      "layout": "solid", "layout_size": {},
                      "wear": {},
+                     "maps": {},
+                     "map_transform": {"offset": [0.0, 0.0],
+                                       "scale": [1.0, 1.0],
+                                       "rotation": 0.0},
+                     "alpha_cutoff": DEFAULT_ALPHA_CUTOFF,
+                     "emissive_strength": DEFAULT_EMISSIVE_STRENGTH,
                      "density": 1.0, "friction": 0.5,
                      "restitution": 0.3}
 
@@ -447,6 +466,23 @@ def default_material(overrides=None):
             and not isinstance(value, bool)}
     else:
         mat["wear"] = {}
+    # Image maps (TX): "maps" is {role: path} for the seven PBR
+    # roles, "map_transform" the one UV transform they all share,
+    # plus the cutout threshold and the glow strength. All additive:
+    # an old scene has none of the keys and normalizes to {}, the
+    # identity transform, and the defaults, so it renders exactly as
+    # before. The normalizers live in image_maps (the module the
+    # window and the viewport read too) and hand back fresh dicts on
+    # every call, for the same shared-{} reason as "params" above.
+    # The cutoff is a fraction; the strength only floors at zero —
+    # how bright a glow may be is the user's call, not a cap here.
+    mat["maps"] = normalize_maps(mat.get("maps"))
+    mat["map_transform"] = normalize_map_transform(
+        mat.get("map_transform"))
+    mat["alpha_cutoff"] = map_number(mat.get("alpha_cutoff"),
+                                     DEFAULT_ALPHA_CUTOFF, 0.0, 1.0)
+    mat["emissive_strength"] = map_number(
+        mat.get("emissive_strength"), DEFAULT_EMISSIVE_STRENGTH, 0.0)
     mat["roughness"] = max(0.0, min(1.0, float(mat["roughness"])))
     mat["metalness"] = max(0.0, min(1.0, float(mat["metalness"])))
     mat["density"] = _material_number(mat["density"], 1.0, 0.0)

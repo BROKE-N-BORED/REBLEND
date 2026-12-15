@@ -165,6 +165,54 @@ given, the example tabletop scene opens.
   one by hand marks the picker custom. The object list keeps its
   scroll position and selection across edits. Duplicate / Delete act
   on the selection.
+- Image maps (TX), from the Image maps button at the bottom of the
+  material wheel: pick a PNG or JPG picture for any of seven rows on
+  the selected object — base colour, normal (surface detail),
+  roughness, metalness, ambient occlusion (crease shading), alpha
+  cutout, and emissive (glow) — and it shows in the viewport right
+  away, with the dialog left open so the object can be orbited while
+  the maps are checked. Nothing is picked by default, a row left
+  empty keeps the material as it was, and a material with no image
+  maps renders exactly as before. A base colour map replaces the
+  flat colour and the procedural style while it is present.
+  Roughness and metalness maps multiply their numbers, so picking
+  one of those two sets its number to 1.0 in the same undo step,
+  or the usual metalness of 0 would hide the picture just picked;
+  the number can be dialled down after. Base colour and emissive
+  pictures are read as sRGB colour; normal, roughness, metalness,
+  ambient occlusion, and alpha are read as raw measurements.
+  Normal maps use the OpenGL green-up convention, and their surface
+  directions are worked out from the mesh's own texture coordinates,
+  so primitives, edited meshes, and imports need no extra tangent
+  data. Ambient occlusion dims the ambient and environment light
+  only. Alpha is a cutout, not see-through blending: spots under
+  the alpha cutoff are cut away entirely, and the base picture's
+  own transparency counts only when an alpha map is present. The
+  emissive strength says how hard the glow map glows. One placement
+  — offset, scale, and rotation — is shared by every map on the
+  material on purpose, so a painted set stays lined up; there is
+  no separate placement per map. Scale past 1 tiles the maps and a
+  negative scale flips them. Every pick, clear, and finished number
+  edit is one undo step. A saved scene keeps byte-for-byte copies
+  in an assets/textures folder next to the scene file, never
+  overwriting a different picture that happens to share a name, so
+  the scene travels whole and the originals stay untouched; a map
+  picked before the first save is copied in when the scene is
+  saved. A missing or unreadable picture shows as a magenta checker
+  and is named in plain words in the dialog, never dropped quietly.
+  The dialog also says how much graphics memory the loaded maps
+  take. When the viewport steps its quality down it uploads smaller
+  copies only — the files on disk never change, and exports always
+  use the full pictures. A picture past the graphics card's own
+  largest texture is uploaded smaller, with a warning, and a very
+  large map warns about its memory without being refused. Honest
+  limits: a cutout still casts its full silhouette as a shadow,
+  because the shadow pass carries no maps; mesh exports still carry
+  the geometry, texture coordinates, flat colour, and roughness
+  and metalness numbers, but no image rides in an .obj or .glb file
+  yet; and maps load at one level, with no mipmaps, anisotropic
+  filtering, or disk cache. Export texture preservation and those
+  loading improvements are TX2, not done here.
 - Timeline: Play / Pause, scrub the slider, Add key / Delete key store
   the selected object's transform at the current frame.
 - File menu: New, Open, Save, Import mesh (.obj / .glb), Export mesh,
@@ -213,8 +261,12 @@ Shapes: box, sphere, cylinder, cone, torus, plane. Materials carry a
 base color, roughness, metalness, and one procedural texture style
 (none, or a style from the material library: 20 styles in 6 families —
 wood, stone and marble, brick and concrete, metal, fabric and leather,
-ground). Procedural textures are generated in code; no image files are
-used. Scenes written before the library still load: the three old
+ground). Procedural textures are generated in code. A material may also
+carry image maps (TX): a "maps" entry naming a picture for any of
+the seven roles above, one shared "map_transform" (offset, scale,
+rotation in degrees), an "alpha_cutoff", and an
+"emissive_strength". Old scenes have none of those keys and load
+with no maps, rendering exactly as before. Scenes written before the library still load: the three old
 texture names (wood_grain, brushed_metal, worn_leather) map to their
 matching new styles.
 
@@ -284,7 +336,7 @@ and the rest run.
 too big under load (a Qt test process grows about 50 MB per test and
 gets killed), so each group runs in its own process and the script
 fails if any group fails. The groups are A2/B2 (headless) and A1/C1/C2/
-C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b/C33a/C33b/C34a/C34b/C35a/C35b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests, MeshEditTests, ShadingModeTests, MeshConstructionTests, and MeshPrecisionTests ride in A2. The suite holds 781 tests. The drag
+C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b/C33a/C33b/C34a/C34b/C35a/C35b/C36a/C36b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests, MeshEditTests, ShadingModeTests, MeshConstructionTests, MeshPrecisionTests, and ImageMapTests ride in A2. The suite holds 796 tests. The drag
 tests run as two method lists (D1/D2) for the same reason. C25
 (QtPieMenu) was retired in R2 — the wheel replaces the pie menu.
 CI runs the

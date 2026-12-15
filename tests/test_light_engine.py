@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import zlib
 import zipfile
 from pathlib import Path
 
@@ -26,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from light_engine import animation as anim_mod  # noqa: E402
 from light_engine import geometry  # noqa: E402
+from light_engine import image_maps as image_maps_mod  # noqa: E402
 from light_engine import meshedit as meshedit_mod  # noqa: E402
 from light_engine import meshfile  # noqa: E402
 from light_engine import meshio  # noqa: E402
@@ -1457,9 +1459,13 @@ class PbrAcesTests(unittest.TestCase):
         metalness; metals get no diffuse at all."""
         _vert, frag = shaders.PROGRAMS["pbr_lite"]
         self.assertIn("kS = F", frag)
-        self.assertIn("kD = (vec3(1.0) - kS) * (1.0 - uMetalness)", frag)
+        # TX: the local metalness starts at the uniform and only
+        # a metalness map changes it, so the same energy rule now
+        # reads the local name.
+        self.assertIn("float metalness = uMetalness;", frag)
+        self.assertIn("kD = (vec3(1.0) - kS) * (1.0 - metalness)", frag)
         self.assertIn("diffuse = kD * albedo / PI", frag)
-        self.assertIn("albedo * uAmbient * (1.0 - uMetalness)", frag)
+        self.assertIn("albedo * uAmbient * (1.0 - metalness)", frag)
 
     def test_no_blinn_phong_specular_left(self):
         _vert, frag = shaders.PROGRAMS["pbr_lite"]
@@ -14017,17 +14023,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-tx", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-tx2", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-tx-RELEASE.zip",
+            "name": "REBLEND-v0.2-tx2-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-tx-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-tx2-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14041,7 +14047,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-tx", with_sha=True):
+    def _release(self, tag="v0.2-tx2", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14069,13 +14075,13 @@ class UpdaterTests(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as archive:
             archive.writestr("main.py", replace_main)
             archive.writestr("light_engine/__init__.py",
-                             "__version__ = \"0.2-tx\"\n")
+                             "__version__ = \"0.2-tx2\"\n")
             archive.writestr("newfile.txt", "new\n")
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-tx"):
+    def _stage(self, tmp, app=None, tag="v0.2-tx2"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14099,27 +14105,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-m4, so the updater
+        # Pinned: this tree ships as v0.2-tx, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-m4")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-tx")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-m4")
+        payload = _release_payload(tag="v0.2-tx")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-m4")
+        self.assertEqual(result["latest"], "v0.2-tx")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-tx")).encode()}))
+                    _release_payload(tag="v0.2-tx2")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-tx")
+        self.assertEqual(result["latest"], "v0.2-tx2")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14188,10 +14194,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-tx", "assets": [
+        payload = {"tag_name": "v0.2-tx2", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-tx-RELEASE.zip",
+            {"name": "REBLEND-v0.2-tx2-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14270,7 +14276,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-tx")
+            self.assertEqual(pending["tag"], "v0.2-tx2")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14280,7 +14286,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-tx",
+            release = {"tag": "v0.2-tx2",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14302,7 +14308,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-tx",
+            release = {"tag": "v0.2-tx2",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14318,7 +14324,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-tx",
+            release = {"tag": "v0.2-tx2",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14336,7 +14342,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-tx",
+            release = {"tag": "v0.2-tx2",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14356,12 +14362,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-tx")
+            self.assertEqual(result["tag"], "v0.2-tx2")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-tx",
+            self.assertIn("v0.2-tx2",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14404,7 +14410,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-tx", "sha256": digest,
+                {"tag": "v0.2-tx2", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14423,7 +14429,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-tx", "sha256": digest,
+                {"tag": "v0.2-tx2", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14448,7 +14454,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-tx", "sha256": digest,
+                {"tag": "v0.2-tx2", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14474,7 +14480,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-tx"}))
+                json.dumps({"tag": "v0.2-tx2"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14588,7 +14594,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-tx", with_sha=True):
+    def _release(self, tag="v0.2-tx2", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14638,15 +14644,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-m4",
-                    "release": self._release(tag="v0.2-m4")}
+            return {"state": "current", "latest": "v0.2-tx",
+                    "release": self._release(tag="v0.2-tx")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-m4", self._infos[0][1])
+        self.assertIn("v0.2-tx", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14666,8 +14672,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-m4",
-                    "release": self._release(tag="v0.2-m4")}
+            return {"state": "current", "latest": "v0.2-tx",
+                    "release": self._release(tag="v0.2-tx")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14696,14 +14702,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-tx",
+            return {"state": "newer", "latest": "v0.2-tx2",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-tx", self._questions[0][1])
+        self.assertIn("v0.2-tx2", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14714,7 +14720,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-tx",
+            return {"state": "newer", "latest": "v0.2-tx2",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14822,7 +14828,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-tx")
+            self.assertEqual(pending["tag"], "v0.2-tx2")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14834,7 +14840,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-m4",
+            return {"state": "current", "latest": "v0.2-tx",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -15136,7 +15142,7 @@ class QtWheelTests(unittest.TestCase):
         self.assertEqual(
             [b.text() for b in wheel.findChildren(
                 QtWidgets.QPushButton)],
-            ["-", "Save", "Close"])
+            ["-", "Save", "Image maps", "Close"])
         window.close()
 
     def test_inspector_material_section_gone(self):
@@ -15599,14 +15605,14 @@ class PackTests(unittest.TestCase):
 
     def test_requirement_status(self):
         status, _msg = packs_mod.requirement_status(
-            ">=0.2", "0.2-m4")
+            ">=0.2", "0.2-tx")
         self.assertEqual(status, "ok")
         status, message = packs_mod.requirement_status(
-            ">=9.9", "0.2-m4")
+            ">=9.9", "0.2-tx")
         self.assertEqual(status, "refused")
         self.assertIn("9.9", message)
         status, _msg = packs_mod.requirement_status(
-            "banana", "0.2-m4")
+            "banana", "0.2-tx")
         self.assertEqual(status, "warning")
 
 
@@ -18466,6 +18472,803 @@ class QtMeshPrecisionTests(unittest.TestCase):
                 scale=1.0)["objects"], 1)
         window.close()
 
+
+def _tx_png_bytes(rgba=(200, 40, 30, 255), width=2, height=2):
+    """A real PNG, written with the standard library only, so the
+    headless TX tests need no Qt to put an image file on disk."""
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)
+                              & 0xFFFFFFFF))
+    rows = b"".join(b"\x00" + bytes(rgba) * width
+                    for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height,
+                                         8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows))
+            + chunk(b"IEND", b""))
+
+
+class ImageMapTests(unittest.TestCase):
+    """TX core: the seven roles, tolerant normalization of old and
+    mistyped scenes, byte-for-byte portable copies with collision
+    and missing-file honesty, save and reload of a full set, the
+    shader's map math pinned in source, and mesh exports that still
+    carry geometry and material numbers (texture preservation in
+    exports is TX2, not claimed here)."""
+
+    def test_roles_labels_and_tolerant_normalization(self):
+        self.assertEqual(
+            image_maps_mod.MAP_ROLES,
+            ("base_color", "normal", "roughness", "metalness", "ao",
+             "alpha", "emissive"))
+        self.assertEqual(set(image_maps_mod.MAP_LABELS),
+                         set(image_maps_mod.MAP_ROLES))
+        for label in image_maps_mod.MAP_LABELS.values():
+            self.assertNotIn("&", label)
+        self.assertEqual(image_maps_mod.COLOR_ROLES,
+                         {"base_color", "emissive"})
+        self.assertEqual(
+            image_maps_mod.normalize_maps(
+                {"ao": "a.png", "bogus": "x.png", "normal": "",
+                 "roughness": 3, "alpha": "  "}),
+            {"ao": "a.png"})
+        self.assertEqual(image_maps_mod.normalize_maps(None), {})
+        self.assertEqual(image_maps_mod.normalize_maps("a.png"), {})
+        # A bad component falls back on its own; a zero scale is a
+        # typo and becomes 1, a negative scale (a mirror) stays.
+        self.assertEqual(
+            image_maps_mod.normalize_map_transform(
+                {"offset": [0.5, "x"], "scale": [0, -2],
+                 "rotation": float("nan")}),
+            {"offset": [0.5, 0.0], "scale": [1.0, -2.0],
+             "rotation": 0.0})
+        self.assertEqual(image_maps_mod.normalize_map_transform(None),
+                         {"offset": [0.0, 0.0], "scale": [1.0, 1.0],
+                          "rotation": 0.0})
+        self.assertEqual(image_maps_mod.map_number(True, 0.5), 0.5)
+        self.assertEqual(image_maps_mod.map_number(
+            float("inf"), 0.5), 0.5)
+        self.assertEqual(image_maps_mod.map_number(7, 0.5, 0.0, 1.0),
+                         1.0)
+        self.assertEqual(image_maps_mod.map_memory_bytes(4096, 4096),
+                         64 * 1024 * 1024)
+        self.assertEqual(
+            [image_maps_mod.upload_scale_for_quality(i)
+             for i in range(6)],
+            [1.0, 0.5, 0.5, 0.25, 0.25, 0.125])
+        self.assertEqual(image_maps_mod.upload_scale_for_quality(99),
+                         0.125)
+        self.assertEqual(image_maps_mod.upload_scale_for_quality(-3),
+                         1.0)
+        self.assertEqual(
+            image_maps_mod.resolve_map_path("a/b.png", "/scene"),
+            os.path.join("/scene", "a/b.png"))
+        self.assertEqual(
+            image_maps_mod.resolve_map_path("/else/b.png", "/scene"),
+            "/else/b.png")
+        self.assertNotIn("PySide6", (HERE / "light_engine"
+                                     / "image_maps.py").read_text(
+                                         encoding="utf-8"))
+
+    def test_old_scene_and_defaults_render_as_before(self):
+        mat = scene_mod.default_material()
+        self.assertEqual(mat["maps"], {})
+        self.assertEqual(mat["map_transform"],
+                         {"offset": [0.0, 0.0], "scale": [1.0, 1.0],
+                          "rotation": 0.0})
+        self.assertEqual(mat["alpha_cutoff"], 0.5)
+        self.assertEqual(mat["emissive_strength"], 1.0)
+        other = scene_mod.default_material()
+        mat["maps"]["ao"] = "x.png"
+        mat["map_transform"]["scale"][0] = 9.0
+        self.assertEqual(other["maps"], {})
+        self.assertEqual(other["map_transform"]["scale"], [1.0, 1.0])
+        old = scene_mod.normalize_scene(
+            {"objects": [{"shape": "box",
+                          "material": {"base_color": "#112233"}}]})
+        old_mat = old["objects"][0]["material"]
+        self.assertEqual(old_mat["maps"], {})
+        self.assertEqual(old_mat["base_color"], "#112233")
+        self.assertEqual(old_mat["alpha_cutoff"], 0.5)
+        # The shipped example predates maps and loads with none.
+        tavern = scene_mod.load_scene(str(EXAMPLE))
+        self.assertTrue(tavern["objects"])
+        for obj in tavern["objects"]:
+            self.assertEqual(obj["material"]["maps"], {})
+        # Mistyped stored numbers never reach the shader; the glow
+        # strength floors at zero but has no invented top cap.
+        odd = scene_mod.default_material(
+            {"alpha_cutoff": "high", "emissive_strength": 40})
+        self.assertEqual(odd["alpha_cutoff"], 0.5)
+        self.assertEqual(odd["emissive_strength"], 40.0)
+        self.assertEqual(scene_mod.default_material(
+            {"emissive_strength": -2})["emissive_strength"], 0.0)
+
+    def test_copy_asset_bytes_reuse_and_collision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scene_dir = os.path.join(tmp, "proj")
+            os.makedirs(scene_dir)
+            sources = []
+            for index, rgba in enumerate(((255, 0, 0, 255),
+                                          (0, 0, 255, 255))):
+                folder = os.path.join(tmp, "src%d" % index)
+                os.makedirs(folder)
+                path = os.path.join(folder, "wood.png")
+                Path(path).write_bytes(_tx_png_bytes(rgba))
+                sources.append(path)
+            first = image_maps_mod.copy_map_asset(sources[0], scene_dir)
+            self.assertEqual(first, "assets/textures/wood.png")
+            self.assertEqual(
+                Path(scene_dir, first).read_bytes(),
+                Path(sources[0]).read_bytes())
+            # The same bytes again copy nothing new; different bytes
+            # under the same name get the next free suffix, and the
+            # first image is never overwritten.
+            self.assertEqual(
+                image_maps_mod.copy_map_asset(sources[0], scene_dir),
+                first)
+            second = image_maps_mod.copy_map_asset(sources[1],
+                                                   scene_dir)
+            self.assertEqual(second, "assets/textures/wood-2.png")
+            self.assertEqual(
+                image_maps_mod.copy_map_asset(sources[1], scene_dir),
+                second)
+            self.assertEqual(Path(scene_dir, first).read_bytes(),
+                             _tx_png_bytes((255, 0, 0, 255)))
+            self.assertEqual(Path(scene_dir, second).read_bytes(),
+                             _tx_png_bytes((0, 0, 255, 255)))
+            with self.assertRaises(OSError):
+                image_maps_mod.copy_map_asset(
+                    os.path.join(tmp, "gone.png"), scene_dir)
+
+    def test_make_portable_local_outside_and_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scene_dir = os.path.join(tmp, "proj")
+            outside = os.path.join(tmp, "src")
+            os.makedirs(scene_dir)
+            os.makedirs(outside)
+            far = os.path.join(outside, "wood.png")
+            Path(far).write_bytes(_tx_png_bytes())
+            Path(scene_dir, "local.png").write_bytes(_tx_png_bytes())
+            scene = {"objects": [
+                {"name": "Crate", "material": {"maps": {
+                    "base_color": far, "ao": "local.png",
+                    "normal": "nope.png"}}},
+                {"name": "Plain", "material": {}}]}
+            warnings = image_maps_mod.make_maps_portable(scene,
+                                                         scene_dir)
+            maps = scene["objects"][0]["material"]["maps"]
+            self.assertEqual(maps, {
+                "base_color": "assets/textures/wood.png",
+                "normal": "nope.png", "ao": "local.png"})
+            self.assertTrue(Path(scene_dir, maps["base_color"])
+                            .is_file())
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("Crate", warnings[0])
+            self.assertIn("missing", warnings[0])
+            self.assertIn("nope.png", warnings[0])
+            # Saving again is stable: no second copy, same warning.
+            again = image_maps_mod.make_maps_portable(scene, scene_dir)
+            self.assertEqual(scene["objects"][0]["material"]["maps"],
+                             maps)
+            self.assertEqual(again, warnings)
+
+    def test_save_reload_all_roles_transform_and_numbers(self):
+        scene = scene_mod.new_scene("Mapped")
+        obj = scene_mod.new_object("box", name="Crate")
+        maps = {role: "assets/textures/%s.png" % role
+                for role in image_maps_mod.MAP_ROLES}
+        obj["material"] = scene_mod.default_material({
+            **obj["material"], "maps": maps,
+            "map_transform": {"offset": [0.25, -0.5],
+                              "scale": [2.0, 3.0], "rotation": 35.0},
+            "alpha_cutoff": 0.35, "emissive_strength": 2.5,
+            "roughness": 1.0, "metalness": 1.0})
+        scene["objects"] = [obj]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "scene.json")
+            scene_mod.save_scene(scene, path)
+            loaded = scene_mod.load_scene(path)
+        mat = loaded["objects"][0]["material"]
+        self.assertEqual(mat["maps"], maps)
+        self.assertEqual(list(mat["maps"]),
+                         list(image_maps_mod.MAP_ROLES))
+        self.assertEqual(mat["map_transform"],
+                         {"offset": [0.25, -0.5], "scale": [2.0, 3.0],
+                          "rotation": 35.0})
+        self.assertEqual(mat["alpha_cutoff"], 0.35)
+        self.assertEqual(mat["emissive_strength"], 2.5)
+
+    def test_shader_map_math_and_no_map_gates(self):
+        _vert, frag = shaders.PROGRAMS["pbr_lite"]
+        for sampler in ("uMapBaseColor", "uMapNormal",
+                        "uMapRoughness", "uMapMetalness", "uMapAO",
+                        "uMapAlpha", "uMapEmissive"):
+            self.assertIn("uniform sampler2D %s;" % sampler, frag)
+        for flag in ("uHasBaseColorMap", "uHasNormalMap",
+                     "uHasRoughnessMap", "uHasMetalnessMap",
+                     "uHasAOMap", "uHasAlphaMap", "uHasEmissiveMap"):
+            self.assertIn("if (%s == 1)" % flag, frag)
+        # Values start exactly where the old math had them.
+        self.assertIn("float metalness = uMetalness;", frag)
+        self.assertIn("float ao = 1.0;", frag)
+        self.assertIn("vec3 emissive = vec3(0.0);", frag)
+        # Colour pictures decode; the base map replaces the albedo
+        # and the procedural style is the else branch, never a tint.
+        self.assertIn("albedo = srgbToLinear(baseTex.rgb);", frag)
+        self.assertIn("} else if (uUseTexture == 1) {", frag)
+        self.assertIn(
+            "emissive = srgbToLinear(texture(uMapEmissive, mUV).rgb)",
+            frag)
+        # Data maps stay raw, and the two factors multiply theirs.
+        self.assertIn("texture(uMapNormal, mUV).rgb * 2.0 - 1.0", frag)
+        self.assertIn("uRoughness * texture(uMapRoughness, mUV).r",
+                      frag)
+        self.assertIn("uMetalness * texture(uMapMetalness, mUV).r",
+                      frag)
+        self.assertIn("ao = texture(uMapAO, mUV).r;", frag)
+        self.assertIn("cutout = texture(uMapAlpha, mUV).r * baseAlpha;",
+                      frag)
+        self.assertIn("if (cutout < uAlphaCutoff)", frag)
+        self.assertIn("discard;", frag)
+        # The normal frame comes from real screen derivatives of the
+        # world position and the shared UVs; no stored tangents.
+        for term in ("dFdx(vWorldPos)", "dFdy(vWorldPos)", "dFdx(uv)",
+                     "dFdy(uv)", "perturbNormal"):
+            self.assertIn(term, frag)
+        # AO dims ambient and environment only; the glow joins
+        # before the tone curve.
+        self.assertEqual(frag.count("*= ao;"), 2)
+        self.assertLess(frag.index("color += emissive;"),
+                        frag.index("aces(color * uExposure)"))
+        self.assertIn("* uEmissiveStrength;", frag)
+        # The depth pass carries no maps, which is why a cutout
+        # still casts its full silhouette (documented, not hidden).
+        depth = "".join(shaders.PROGRAMS["depth"])
+        self.assertNotIn("uMap", depth)
+        self.assertNotIn("discard", depth)
+
+    def test_exports_of_mapped_object_still_work(self):
+        # TX2 owns texture preservation in exports. TX must not
+        # break what exports already did: the same geometry, the
+        # flat colour, and the roughness and metalness numbers.
+        obj = scene_mod.new_object(
+            "box", name="Crate", params={"size": [60.0, 40.0, 50.0]})
+        plain = copy.deepcopy(obj)
+        obj["material"] = scene_mod.default_material({
+            **obj["material"], "base_color": "#7a4a28",
+            "roughness": 0.8, "metalness": 0.25,
+            "maps": {role: "assets/textures/%s.png" % role
+                     for role in image_maps_mod.MAP_ROLES},
+            "map_transform": {"scale": [2.0, 2.0], "rotation": 20.0},
+            "alpha_cutoff": 0.4, "emissive_strength": 3.0})
+        plain["material"] = scene_mod.default_material({
+            **plain["material"], "base_color": "#7a4a28",
+            "roughness": 0.8, "metalness": 0.25})
+        with tempfile.TemporaryDirectory() as tmp:
+            obj_path = os.path.join(tmp, "crate.obj")
+            plain_path = os.path.join(tmp, "plain.obj")
+            report = meshio_obj.export_obj([obj], obj_path, scale=1.0)
+            meshio_obj.export_obj([plain], plain_path, scale=1.0)
+            self.assertEqual(report["objects"], 1)
+            self.assertEqual(report["triangles"], 12)
+            self.assertEqual(
+                [line for line in Path(obj_path).read_text().splitlines()
+                 if line[:2] in ("v ", "f ", "vt")],
+                [line for line
+                 in Path(plain_path).read_text().splitlines()
+                 if line[:2] in ("v ", "f ", "vt")])
+            self.assertIn("Kd 0.4784 0.2902 0.1569",
+                          Path(tmp, "crate.mtl").read_text())
+            glb_path = os.path.join(tmp, "crate.glb")
+            report = meshio_glb.export_glb([obj], glb_path, scale=1.0)
+            self.assertEqual(report["objects"], 1)
+            self.assertEqual(report["triangles"], 12)
+            data = Path(glb_path).read_bytes()
+            chunk_len, _kind = struct.unpack_from("<II", data, 12)
+            gltf = json.loads(data[20:20 + chunk_len].decode("utf-8"))
+            pbr = gltf["materials"][0]["pbrMetallicRoughness"]
+            self.assertAlmostEqual(pbr["roughnessFactor"], 0.8)
+            self.assertAlmostEqual(pbr["metallicFactor"], 0.25)
+            self.assertEqual(len(pbr["baseColorFactor"]), 4)
+            # Honest TX scope, pinned so nobody claims TX2 early:
+            # no image rides in the file yet.
+            self.assertNotIn("textures", gltf)
+            self.assertNotIn("images", gltf)
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtImageMapTests(unittest.TestCase):
+    """TX in the real viewport and window: every role changing real
+    pixels on one object, cutoff and glow strength, the shared
+    placement, a missing or unreadable picture standing in as a
+    named checker, quality downscaling only the upload, and the
+    wheel dialog picking, clearing, and undoing in one step each —
+    including a roughness or metalness pick raising its number to
+    1.0 so the picture it multiplies is never hidden."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = QtWidgets.QApplication.instance()
+        if cls._app is None:
+            cls._app = QtWidgets.QApplication([])
+        from light_engine.viewport import Viewport
+        from light_engine.window import MainWindow
+        cls.Viewport = Viewport
+        cls.MainWindow = MainWindow
+
+    def _pump(self, rounds=8):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(rounds):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(20)
+
+    def _image(self, folder, name, paint, width=64, height=64):
+        from PySide6 import QtGui
+        img = QtGui.QImage(width, height,
+                           QtGui.QImage.Format_RGBA8888)
+        for y in range(height):
+            for x in range(width):
+                img.setPixelColor(x, y, QtGui.QColor(
+                    *paint(x, y, width, height)))
+        path = os.path.join(folder, name)
+        self.assertTrue(img.save(path), name)
+        return path
+
+    def _pictures(self, folder):
+        return {
+            "base": self._image(
+                folder, "base.png",
+                lambda x, y, w, h: (230, 60, 30, 255) if y < h // 2
+                else (30, 60, 230, 255)),
+            "normal": self._image(folder, "normal.png",
+                                  lambda *a: (230, 128, 180, 255)),
+            "black": self._image(folder, "black.png",
+                                 lambda *a: (0, 0, 0, 255)),
+            "white": self._image(folder, "white.png",
+                                 lambda *a: (255, 255, 255, 255)),
+            "alpha": self._image(
+                folder, "alpha.png",
+                lambda x, y, w, h: (255, 255, 255, 255) if x < w // 2
+                else (0, 0, 0, 255)),
+            "grey": self._image(folder, "grey.png",
+                                lambda *a: (128, 128, 128, 255)),
+            "glow": self._image(folder, "glow.png",
+                                lambda *a: (0, 255, 255, 255)),
+        }
+
+    def _scene(self, over=None):
+        scene = scene_mod.new_scene("TX")
+        obj = scene_mod.new_object(
+            "box", name="Box", params={"size": [200.0, 200.0, 200.0]})
+        obj["id"] = "box"
+        obj["cast_shadow"] = False
+        obj["receive_shadow"] = False
+        if over:
+            obj["material"] = scene_mod.default_material(
+                {**obj["material"], **over})
+        scene["objects"] = [obj]
+        return scene
+
+    def _viewport(self):
+        vp = self.Viewport()
+        vp.resize(320, 320)
+        vp.show()
+        vp.set_quality_mode("final")
+        self._pump()
+        return vp
+
+    def _render(self, vp, scene=None, base=None):
+        from PySide6 import QtGui
+        if scene is not None:
+            vp.set_scene(scene, base_path=base)
+            vp.set_camera_position((0.0, -500.0, 0.0), (0.0, 0.0, 0.0))
+        self._pump()
+        img = vp.grabFramebuffer()
+        self._pump(3)
+        self.assertFalse(img.isNull())
+        return img.convertToFormat(QtGui.QImage.Format_RGBA8888)
+
+    def _diff(self, first, second):
+        self.assertEqual(first.size(), second.size())
+        count = 0
+        for y in range(first.height()):
+            a = bytes(first.constScanLine(y))
+            b = bytes(second.constScanLine(y))
+            count += sum(a[x:x + 4] != b[x:x + 4]
+                         for x in range(0, first.width() * 4, 4))
+        return count
+
+    def _pixel(self, img, fx=0.5, fy=0.38):
+        color = img.pixelColor(int(img.width() * fx),
+                               int(img.height() * fy))
+        return color.red(), color.green(), color.blue()
+
+    def test_all_seven_roles_on_one_object_each_change_pixels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pics = self._pictures(tmp)
+            vp = self._viewport()
+            try:
+                # Both numbers start at 1, so each map below is the
+                # only thing that changes between two renders. One
+                # black picture serves three data roles: smooth,
+                # then not metal, then no ambient.
+                mat = {"roughness": 1.0, "metalness": 1.0, "maps": {}}
+                previous = self._render(vp, self._scene(mat))
+                self.assertIsNone(vp._shader_error)
+                steps = (("base_color", pics["base"]),
+                         ("normal", pics["normal"]),
+                         ("roughness", pics["black"]),
+                         ("metalness", pics["black"]),
+                         ("ao", pics["black"]),
+                         ("alpha", pics["alpha"]),
+                         ("emissive", pics["glow"]))
+                for role, path in steps:
+                    mat = copy.deepcopy(mat)
+                    mat["maps"][role] = path
+                    img = self._render(vp, self._scene(mat))
+                    self.assertGreater(self._diff(previous, img), 1000,
+                                       role)
+                    self.assertEqual(vp.map_warnings(), [], role)
+                    if role == "base_color":
+                        # The picture stands the right way up: its
+                        # red top is up, its blue bottom is down.
+                        top = self._pixel(img, 0.5, 0.38)
+                        bottom = self._pixel(img, 0.5, 0.62)
+                        self.assertGreater(top[0], top[2] + 20)
+                        self.assertGreater(bottom[2], bottom[0] + 20)
+                    previous = img
+                self.assertEqual(set(mat["maps"]),
+                                 set(image_maps_mod.MAP_ROLES))
+                self.assertGreater(vp.map_memory_bytes(), 0)
+            finally:
+                vp.cleanup_gl()
+                vp.close()
+                vp.deleteLater()
+                self._pump(4)
+
+    def test_cutoff_glow_strength_and_shared_placement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pics = self._pictures(tmp)
+            vp = self._viewport()
+            try:
+                # A half-grey alpha picture: kept under a 0.4
+                # cutoff, cut away whole over 0.6.
+                kept = self._render(vp, self._scene(
+                    {"maps": {"alpha": pics["grey"]},
+                     "alpha_cutoff": 0.4}))
+                gone = self._render(vp, self._scene(
+                    {"maps": {"alpha": pics["grey"]},
+                     "alpha_cutoff": 0.6}))
+                self.assertGreater(self._diff(kept, gone), 5000)
+                self.assertNotEqual(self._pixel(kept),
+                                    self._pixel(gone))
+                # The glow strength is a real multiplier, in order.
+                sums = []
+                for strength in (0.0, 1.0, 3.0):
+                    img = self._render(vp, self._scene(
+                        {"maps": {"emissive": pics["glow"]},
+                         "emissive_strength": strength}))
+                    sums.append(sum(self._pixel(img)))
+                self.assertLess(sums[0], sums[1])
+                self.assertLess(sums[1], sums[2])
+                # Offset, scale, and rotation each move the picture.
+                plain = self._render(vp, self._scene(
+                    {"maps": {"base_color": pics["base"]}}))
+                for transform in ({"offset": [0.0, 0.25]},
+                                  {"scale": [1.0, 2.0]},
+                                  {"rotation": 90.0},
+                                  {"scale": [1.0, -1.0]}):
+                    img = self._render(vp, self._scene(
+                        {"maps": {"base_color": pics["base"]},
+                         "map_transform": transform}))
+                    self.assertGreater(self._diff(plain, img), 1000,
+                                       transform)
+            finally:
+                vp.cleanup_gl()
+                vp.close()
+                vp.deleteLater()
+                self._pump(4)
+
+    def test_no_maps_unchanged_and_missing_checker_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pics = self._pictures(tmp)
+            bad = os.path.join(tmp, "bad.png")
+            Path(bad).write_bytes(b"not an image")
+            vp = self._viewport()
+            try:
+                plain = self._render(vp, self._scene())
+                # Wild map numbers with no maps change no pixel.
+                wild = self._render(vp, self._scene(
+                    {"map_transform": {"offset": [3.0, 2.0],
+                                       "scale": [7.0, 7.0],
+                                       "rotation": 123.0},
+                     "alpha_cutoff": 0.0, "emissive_strength": 9.0}))
+                self.assertEqual(self._diff(plain, wild), 0)
+                self.assertEqual(vp.map_warnings(), [])
+                self.assertEqual(vp.map_memory_bytes(), 0)
+                # A base map ignores the procedural style under it.
+                mapped = self._render(vp, self._scene(
+                    {"maps": {"base_color": pics["base"]}}))
+                styled = self._render(vp, self._scene(
+                    {"style": "wood_cathedral",
+                     "texture": "wood_cathedral",
+                     "maps": {"base_color": pics["base"]}}))
+                self.assertEqual(self._diff(mapped, styled), 0)
+                missing = self._render(
+                    vp, self._scene(
+                        {"maps": {"base_color": "gone.png"}}), base=tmp)
+                self.assertGreater(self._diff(plain, missing), 1000)
+                warnings = vp.map_warnings()
+                self.assertEqual(len(warnings), 1)
+                self.assertIn("missing", warnings[0])
+                self.assertIn("gone.png", warnings[0])
+                self.assertIn("magenta checker", warnings[0])
+                magenta = 0
+                for y in range(missing.height()):
+                    row = bytes(missing.constScanLine(y))
+                    for x in range(0, missing.width() * 4, 4):
+                        if (row[x] > 60 and row[x + 2] > 60
+                                and row[x + 1] < row[x] - 20):
+                            magenta += 1
+                self.assertGreater(magenta, 200)
+                unreadable = self._render(vp, self._scene(
+                    {"maps": {"base_color": bad}}))
+                self.assertGreater(self._diff(plain, unreadable), 1000)
+                self.assertIn("could not be read", vp.map_warnings()[0])
+                # Solid view is shape only: maps change nothing there.
+                vp.set_shading_mode("solid")
+                solid = self._render(vp, self._scene())
+                vp.set_shading_mode("solid")
+                solid_mapped = self._render(vp, self._scene(
+                    {"maps": {"base_color": pics["base"],
+                              "alpha": pics["alpha"]}}))
+                self.assertEqual(self._diff(solid, solid_mapped), 0)
+            finally:
+                vp.cleanup_gl()
+                vp.close()
+                vp.deleteLater()
+                self._pump(4)
+
+    def test_quality_downscales_upload_only_and_jpg_loads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            big = self._image(tmp, "big.png",
+                              lambda *a: (200, 100, 50, 255),
+                              width=256, height=128)
+            jpg = self._image(tmp, "green.jpg",
+                              lambda *a: (0, 220, 0, 255))
+            before = Path(big).read_bytes()
+            vp = self._viewport()
+            try:
+                vp._quality_level = 4
+                self._render(vp, self._scene(
+                    {"maps": {"base_color": big}}))
+                sizes = [entry["upload_size"]
+                         for entry in vp._map_textures.values()]
+                self.assertEqual(sizes, [(64, 32)])
+                self.assertEqual(vp.map_memory_bytes(), 64 * 32 * 4)
+                self.assertEqual(Path(big).read_bytes(), before)
+                # An export forces the full upload back, from the
+                # untouched original file.
+                with vp.full_quality():
+                    self._render(vp)
+                self.assertIn((256, 128),
+                              [entry["upload_size"]
+                               for entry in vp._map_textures.values()])
+                self.assertEqual(Path(big).read_bytes(), before)
+                vp._quality_level = 0
+                green = self._render(vp, self._scene(
+                    {"maps": {"base_color": jpg}}))
+                pixel = self._pixel(green)
+                self.assertGreater(pixel[1], pixel[0] + 30)
+                self.assertEqual(vp.map_warnings(), [])
+            finally:
+                vp.cleanup_gl()
+                vp.close()
+                vp.deleteLater()
+                self._pump(4)
+
+    def _window(self):
+        window = self.MainWindow(scene=self._scene())
+        window.resize(1366, 768)
+        window.show()
+        self._pump()
+        window._select("box")
+        window._viewport.set_quality_mode("final")
+        self._pump(4)
+        return window
+
+    def _material(self, window):
+        return scene_mod.find_object(window.scene, "box")["material"]
+
+    def test_dialog_from_wheel_rows_defaults_no_scene_change(self):
+        window = self._window()
+        window._open_wheel()
+        self._pump()
+        button = window._wheel.image_maps_button
+        self.assertEqual(button.text(), "Image maps")
+        self.assertTrue(button.isEnabled())
+        self.assertTrue(button.toolTip())
+        before = copy.deepcopy(window.scene)
+        button.click()
+        self._pump()
+        dialog = window._image_maps_dialog
+        self.assertIsNotNone(dialog)
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(dialog.windowTitle(), "Image maps")
+        self.assertLessEqual(dialog.width(), 1366)
+        self.assertLessEqual(dialog.height(), 768)
+        self.assertEqual(set(window._image_maps_file_labels),
+                         set(image_maps_mod.MAP_ROLES))
+        for role in image_maps_mod.MAP_ROLES:
+            self.assertEqual(
+                window._image_maps_file_labels[role].text(), "None")
+            self.assertTrue(
+                window._image_maps_choose_btns[role].isEnabled())
+            self.assertFalse(
+                window._image_maps_clear_btns[role].isEnabled())
+        spins = window._image_maps_spins
+        self.assertEqual(spins["offset_x"].value(), 0.0)
+        self.assertEqual(spins["scale_x"].value(), 1.0)
+        self.assertEqual(spins["scale_y"].value(), 1.0)
+        self.assertEqual(spins["rotation"].value(), 0.0)
+        self.assertEqual(spins["alpha_cutoff"].value(), 0.5)
+        self.assertEqual(spins["emissive_strength"].value(), 1.0)
+        self.assertEqual(window.scene, before)
+        self.assertEqual(len(window._undo_stack), 0)
+        self.assertFalse(window.isWindowModified())
+        dialog.close()
+        # No selection, no button: maps belong to an object.
+        window._select(None)
+        window._sync_wheel()
+        self.assertFalse(button.isEnabled())
+        self.assertIsNone(window._open_image_maps())
+        window.close()
+
+    def test_pick_factor_fix_clear_and_one_undo_each(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pics = self._pictures(tmp)
+            window = self._window()
+            dialog = window._build_image_maps_dialog()
+            self.assertIsNotNone(dialog)
+            # Refusals change nothing and push no undo step.
+            self.assertFalse(window._set_material_map(
+                "bogus", pics["base"]))
+            self.assertFalse(window._set_material_map(
+                "base_color", os.path.join(tmp, "gone.png")))
+            text = os.path.join(tmp, "notes.txt")
+            Path(text).write_text("x")
+            self.assertFalse(window._set_material_map("base_color",
+                                                      text))
+            self.assertEqual(len(window._undo_stack), 0)
+            self.assertFalse(window.isWindowModified())
+            # The factor fix: the default metalness number is 0 and
+            # the map multiplies it, so picking the map raises the
+            # number to 1.0 in the same single undo step.
+            self.assertEqual(self._material(window)["metalness"], 0.0)
+            self.assertTrue(window._set_material_map("metalness",
+                                                     pics["white"]))
+            self.assertEqual(len(window._undo_stack), 1)
+            self.assertEqual(self._material(window)["metalness"], 1.0)
+            self.assertTrue(os.path.isabs(
+                self._material(window)["maps"]["metalness"]))
+            self.assertEqual(
+                window._image_maps_file_labels["metalness"].text(),
+                "white.png")
+            # Picking the same map again is no change, no step.
+            self.assertFalse(window._set_material_map("metalness",
+                                                      pics["white"]))
+            self.assertEqual(len(window._undo_stack), 1)
+            window.undo()
+            self.assertEqual(self._material(window)["maps"], {})
+            self.assertEqual(self._material(window)["metalness"], 0.0)
+            window.redo()
+            self.assertEqual(self._material(window)["metalness"], 1.0)
+            self.assertIn("metalness", self._material(window)["maps"])
+            # Roughness gets the same treatment; a colour pick
+            # touches no number.
+            self._material(window)["roughness"] = 0.2
+            self.assertTrue(window._set_material_map("roughness",
+                                                     pics["grey"]))
+            self.assertEqual(self._material(window)["roughness"], 1.0)
+            self.assertTrue(window._set_material_map("base_color",
+                                                     pics["base"]))
+            self.assertEqual(self._material(window)["roughness"], 1.0)
+            self.assertEqual(self._material(window)["metalness"], 1.0)
+            steps = len(window._undo_stack)
+            self.assertTrue(window._clear_material_map("base_color"))
+            self.assertEqual(len(window._undo_stack), steps + 1)
+            self.assertNotIn("base_color",
+                             self._material(window)["maps"])
+            self.assertFalse(window._clear_material_map("base_color"))
+            self.assertEqual(len(window._undo_stack), steps + 1)
+            window.undo()
+            self.assertIn("base_color", self._material(window)["maps"])
+            window.close()
+
+    def test_dialog_spins_live_one_undo_and_zero_scale_refused(self):
+        window = self._window()
+        window._build_image_maps_dialog()
+        spins = window._image_maps_spins
+        spins["scale_x"].setValue(2.0)
+        spins["scale_x"].editingFinished.emit()
+        self._pump(3)
+        self.assertEqual(
+            self._material(window)["map_transform"]["scale"],
+            [2.0, 1.0])
+        self.assertEqual(len(window._undo_stack), 1)
+        spins["rotation"].setValue(45.0)
+        spins["rotation"].editingFinished.emit()
+        spins["alpha_cutoff"].setValue(0.25)
+        spins["alpha_cutoff"].editingFinished.emit()
+        spins["emissive_strength"].setValue(2.5)
+        spins["emissive_strength"].editingFinished.emit()
+        self._pump(3)
+        mat = self._material(window)
+        self.assertEqual(mat["map_transform"]["rotation"], 45.0)
+        self.assertEqual(mat["alpha_cutoff"], 0.25)
+        self.assertEqual(mat["emissive_strength"], 2.5)
+        self.assertEqual(len(window._undo_stack), 4)
+        # A zero scale is refused in plain words, with no step and
+        # the stored number back in the box.
+        spins["scale_y"].setValue(0.0)
+        spins["scale_y"].editingFinished.emit()
+        self._pump(3)
+        self.assertEqual(
+            self._material(window)["map_transform"]["scale"],
+            [2.0, 1.0])
+        self.assertEqual(len(window._undo_stack), 4)
+        self.assertEqual(spins["scale_y"].value(), 1.0)
+        window.undo()
+        self.assertEqual(self._material(window)["emissive_strength"],
+                         1.0)
+        window.close()
+
+    def test_unsaved_pick_saves_portable_and_reloads_mapped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "pictures")
+            os.makedirs(source)
+            pics = self._pictures(source)
+            window = self._window()
+            self.assertIsNone(window.scene_path)
+            self.assertTrue(window._set_material_map("base_color",
+                                                     pics["base"]))
+            self.assertTrue(window._set_material_map("metalness",
+                                                     pics["white"]))
+            project = os.path.join(tmp, "project")
+            os.makedirs(project)
+            path = os.path.join(project, "scene.json")
+            warnings = window._write_scene(path)
+            self.assertEqual(warnings, [])
+            maps = self._material(window)["maps"]
+            self.assertEqual(maps, {
+                "base_color": "assets/textures/base.png",
+                "metalness": "assets/textures/white.png"})
+            for stored in maps.values():
+                self.assertTrue(Path(project, stored).is_file())
+            self.assertEqual(Path(project, maps["base_color"])
+                             .read_bytes(),
+                             Path(pics["base"]).read_bytes())
+            self.assertNotIn(source, Path(path).read_text())
+            loaded = scene_mod.load_scene(path)
+            self.assertEqual(
+                loaded["objects"][0]["material"]["maps"], maps)
+            self.assertEqual(
+                loaded["objects"][0]["material"]["metalness"], 1.0)
+            # A saved scene copies a new pick in at once, and the
+            # reload really renders mapped, with no warning.
+            window.scene_path = path
+            self.assertTrue(window._set_material_map("ao",
+                                                     pics["grey"]))
+            self.assertEqual(self._material(window)["maps"]["ao"],
+                             "assets/textures/grey.png")
+            vp = window._viewport
+            mapped = self._render(vp, loaded, base=project)
+            plain = self._render(vp, self._scene())
+            self.assertGreater(self._diff(plain, mapped), 1000)
+            window.close()
 
 if __name__ == "__main__":
     unittest.main()
