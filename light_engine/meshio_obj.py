@@ -821,6 +821,9 @@ def _object_soup(obj, base_path):
     be loaded returns (None, warning naming the file); the caller
     skips it, never fakes it."""
     name = obj.get("name") or obj.get("id", "object")
+    if obj.get("kind") == "light" or obj.get("shape") == "light":
+        return None, (f"Light '{name}' was skipped: .obj files carry "
+                      "geometry only, so lights do not export.")
     if obj.get("shape") == "mesh":
         if isinstance(obj.get("mesh_data"), dict):
             try:
@@ -918,6 +921,15 @@ def plan_export(objects, base_path=None):
     triangles = 0
     for obj in objects:
         name = obj.get("name") or obj.get("id", "object")
+        # Lights (C3) are never meshes, and .obj has no lights at
+        # all, so a light is skipped and the report says so by name
+        # rather than the export quietly dropping it. Shape counts
+        # as well as kind, as in scene._is_light.
+        if obj.get("kind") == "light" or obj.get("shape") == "light":
+            warnings.append(
+                f"Light '{name}' was skipped: .obj files carry "
+                "geometry only, so lights do not export.")
+            continue
         if obj.get("kind", "object") != "object":
             warnings.append(
                 f"Object '{name}' is not geometry, so it was skipped.")
@@ -973,6 +985,12 @@ def write_obj(items, path, scale=DEFAULT_EXPORT_SCALE,
     was already left out at plan time, so no broken reference is
     written. Raises OSError when the files cannot be written; the
     writer does not create the destination folder."""
+    # Planned items already exclude lights (C3, with warnings); a
+    # direct caller gets the same guarantee, just no report to warn
+    # in — a light is never written as a mesh.
+    items = [item for item in items
+             if item[0].get("kind") != "light"
+             and item[0].get("shape") != "light"]
     stem = os.path.splitext(path)[0]
     mtl_path = stem + ".mtl"
     mtl_name = os.path.basename(mtl_path)

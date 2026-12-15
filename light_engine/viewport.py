@@ -13,7 +13,7 @@ draw with glDrawElements; everything else draws with glDrawArrays
 from the triangle soup. Mesh objects (T7) always draw indexed, from
 the .mesh.json asset file (see meshfile.py), cached once per scene
 by resolved path; they cast and receive shadows through the same
-VAOs as primitives. One shadow map (T5): the key light only, a
+VAOs as primitives. One shadow map (T5): the designated shadow light only, a
 2048x2048 depth map rendered each paint from the light's viewpoint,
 sampled in the main pass with a 3x3 PCF. Per-object cast/receive
 flags decide who casts and who receives. Gizmo (T12): a Move/Rotate/
@@ -92,6 +92,21 @@ with generated normal and roughness detail on units 9-10, overridden
 role by role by the user's own maps. texture_cache_stats() is the
 measured cost, mipmaps included, the Image maps dialog shows.
 
+Light objects (C3): sun, point, and spot lights are scene objects,
+but never geometry. They stay out of every mesh draw, buffer, bound,
+shadow-caster list, mesh count, edit session, and geometry pick.
+The shaded program is compiled and cached for the exact visible
+light count -- no Reblend cap and no silently dropped light; a card
+that cannot link the uniforms lands in the plain shader-error state.
+One designated light owns the existing single shadow map. In the
+interactive viewport each visible light draws a screen-size icon
+(point rays, sun rays plus a direction arrow, or a spot cone), the
+icon picks by pixel distance, and the ordinary transform gizmo then
+moves and rotates it. Icons never draw while the gizmo is suppressed
+or full_quality() is making a clean render. light_cost_info() gives
+the window the visible count, the last measured shaded frame, and a
+warning only when that measured frame was actually heavy.
+
 Units are cm, z-up.
 """
 from __future__ import annotations
@@ -117,6 +132,7 @@ from . import image_maps as image_maps_mod
 from . import meshfile as meshfile_mod
 from . import meshedit as meshedit_mod
 from . import particles as particles_mod
+from . import scene as scene_mod
 from . import shaders as shader_mod
 from . import style as style_mod
 from . import texture_cache as texture_cache_mod
@@ -207,7 +223,7 @@ PROCEDURAL_ROUGHNESS_UNIT = 10
 # Interleaved object VBO layout: position (3) + normal (3) + uv (2).
 VERTEX_STRIDE = 32
 
-# One shadow map, key light only, 2048x2048 (T5; SH1 raised it from
+# One shadow map, designated light only, 2048x2048 (T5; SH1 raised it from
 # 1024 — the 1024 map showed 4-8 px stair-steps on diagonal shadow
 # edges in the close-up shot).
 SHADOW_MAP_SIZE = 2048
@@ -303,6 +319,19 @@ void main() { fragColor = texture(uTex, vUv); }
 # 0.5 cm is far above depth-buffer precision at scene scale and far
 # below anything a user can see.
 GRID_Z = -0.5
+
+# Light icons (C3): fixed, readable type colours rather than the
+# stored light colour, so a black or very dark light can still be
+# found and grabbed. Shape carries the meaning too (short point
+# rays, long sun rays plus direction, a spot cone); colour is only
+# the second cue. The pick radius is in widget pixels, matching the
+# screen-size icon instead of pretending a light has mesh bounds.
+LIGHT_ICON_COLORS = {"point": (0.94, 0.78, 0.22),
+                     "sun": (0.94, 0.52, 0.10),
+                     "spot": (0.22, 0.82, 0.94)}
+LIGHT_ICON_SELECTED_COLOR = (1.0, 1.0, 1.0)
+LIGHT_ICON_HIGHLIGHT_COLOR = (1.0, 0.85, 0.2)
+LIGHT_ICON_PICK_RADIUS_PX = 20.0
 
 
 def _interleaved(mesh):
@@ -457,6 +486,26 @@ class Viewport(QOpenGLWidget):
         self._programs = {}  # name -> QOpenGLShaderProgram
         self._shader_error = None  # plain message if init failed, else None
         self._shader_error_shown = False
+        # Dynamic PBR programs (C3): exact visible-light count ->
+        # compiled program. The launch 3-light program seeds it;
+        # another count compiles once and is reused when the scene
+        # returns to it. _light_shader_error_count marks a
+        # _shader_error as one count's hardware compile/link failure
+        # rather than a dead renderer, so deleting or hiding a
+        # light can recover and the same failure is not recompiled
+        # on every paint. No count is capped or trimmed here.
+        self._pbr_programs = {}
+        self._light_shader_error_count = None
+        # One dynamic line buffer for every light icon, re-uploaded
+        # per interactive paint (camera, animation, and selection
+        # all move icons); None until a scene actually shows one.
+        self._light_icon_vao = None
+        self._light_icon_vbo = None
+        # Measured light cost (C3): the last completed shaded paint
+        # that frame stats accepted, and the visible count it was
+        # measured with. None until such a paint exists.
+        self._last_light_frame_ms = None
+        self._last_light_frame_count = None
         # object id -> (vbo, vao, ibo or None, draw count, indexed, key)
         # draw count is a vertex count for soup objects (glDrawArrays) or
         # an index count for indexed objects (glDrawElements).
@@ -517,7 +566,7 @@ class Viewport(QOpenGLWidget):
         # exactly. The window sets this on combo highlight and
         # clears it when the popup closes or a pick applies.
         self._material_preview = None
-        # Shadow map (T5): one 2048x2048 depth map from the key light.
+        # Shadow map (T5): one 2048x2048 depth map from the shadow light.
         # _shadow_fbo is a QOpenGLFramebufferObject (NoAttachment) whose
         # handle carries the depth texture; _shadow_tex is the depth
         # texture itself. _shadow_error is set (plain words) when the
@@ -680,12 +729,129 @@ class Viewport(QOpenGLWidget):
         # and the next paint (a full VBO rebuild) is skipped, the
         # same as the first paint after construction.
         self._frame_times.clear()
+        self._last_light_frame_ms = None
+        self._last_light_frame_count = None
         self._tuner_slow = 0
         self._tuner_fast = 0
         self._tuner_settle = 0
         self._skip_next_frame_time = True
         self.frame()
         self.update()
+
+    # -- light objects (C3) --------------------------------------------
+    @staticmethod
+    def _is_light(obj):
+        """A light object by either half of its schema identity
+        (kind and shape are both "light"), so a hand-built or
+        partly repaired dict can never fall into the mesh path."""
+        return isinstance(obj, dict) and (
+            obj.get("kind") == "light" or obj.get("shape") == "light")
+
+    def _geometry_objects(self):
+        """Every scene object that is real geometry, in scene
+        order. This is the one list mesh draws, buffers, bounds,
+        framing, shadow casters, counts, and geometry picking use;
+        lights are excluded by construction, not remembered at
+        each call site. Emitters stay in: their marker box is a
+        mesh the viewport has always drawn, unlike the exporters'
+        narrower scene.geometry_objects()."""
+        if not self._scene:
+            return []
+        return [obj for obj in self._scene.get("objects", [])
+                if not self._is_light(obj)]
+
+    def _light_objects(self):
+        """Every light object in scene order, through scene.py's
+        ``light_objects`` API -- the order they shade in."""
+        return scene_mod.light_objects(self._scene) if self._scene else []
+
+    def _visible_light_objects(self):
+        """The lights that shade, cast, and show an icon: visible
+        ones, in scene order. A hidden light contributes nothing
+        and does not occupy a shader array element."""
+        return [obj for obj in self._light_objects()
+                if obj.get("visible", True) is not False]
+
+    def _shadow_light(self, lights=None):
+        """The designated shadow light when it is visible, else
+        None. scene.py's ``shadow_light`` decides which light is
+        designated (first visible shadow flag, else its documented
+        first-visible fallback); intersecting it with the lights
+        being shaded keeps the shadow index and the map on the
+        same light."""
+        if lights is None:
+            lights = self._visible_light_objects()
+        chosen = scene_mod.shadow_light(self._scene) if self._scene else None
+        if not isinstance(chosen, dict):
+            return None
+        return next((obj for obj in lights
+                     if obj.get("id") == chosen.get("id")), None)
+
+    @staticmethod
+    def _light_data(obj):
+        data = obj.get("light") if isinstance(obj, dict) else None
+        return data if isinstance(data, dict) else {}
+
+    @classmethod
+    def _light_type(cls, obj):
+        kind = cls._light_data(obj).get("type")
+        return kind if kind in shader_mod.LIGHT_TYPE_CODES else "point"
+
+    @staticmethod
+    def _light_number(value, default, minimum=None, maximum=None):
+        """One finite light number. Scene normalization owns the
+        stored ranges; this only keeps a hand-built dict from
+        putting NaN or text into a uniform, and applies the
+        physical floor/ceiling the shader maths itself needs."""
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(number):
+            return default
+        if minimum is not None:
+            number = max(minimum, number)
+        if maximum is not None:
+            number = min(maximum, number)
+        return number
+
+    def _sampled_light(self, obj):
+        """A light dict whose transform is sampled at the current
+        frame, so position, direction, shadow, icon, and pick all
+        follow the same animation the gizmo sits on. The scene
+        dict itself is never touched."""
+        sampled = dict(obj)
+        sampled.setdefault("id", "")
+        sampled.setdefault("position", [0.0, 0.0, 0.0])
+        sampled.setdefault("rotation", [0.0, 0.0, 0.0])
+        sampled.setdefault("scale", [1.0, 1.0, 1.0])
+        sampled.update(anim_mod.sample_object(
+            self._scene or {}, sampled, self._frame))
+        return sampled
+
+    def _light_direction_for(self, sampled):
+        """The unit direction a sampled light travels: scene.py's
+        ``light_direction`` (rotated local -Z) on the sampled
+        transform. Scale is deliberately absent, so scaling a light
+        with the gizmo is harmless. A degenerate answer points
+        down, the unrotated local -Z in this z-up world."""
+        direction = scene_mod.light_direction(sampled)
+        try:
+            direction = tuple(float(v) for v in direction[:3])
+        except (TypeError, ValueError):
+            return (0.0, 0.0, -1.0)
+        length = math.sqrt(sum(v * v for v in direction))
+        if len(direction) != 3 or not math.isfinite(length) \
+                or length < 1e-12:
+            return (0.0, 0.0, -1.0)
+        return tuple(v / length for v in direction)
+
+    def _light_icons_visible(self):
+        """Icons are interactive furniture: hidden while a render
+        suppresses the gizmo, and hidden under full_quality() even
+        if a caller forgot to suppress it, so a clean render can
+        never carry one."""
+        return not self._gizmo_suppressed and not self._quality_override
 
     # -- mesh assets (T7) ----------------------------------------------
     def _mesh_for(self, obj):
@@ -731,7 +897,7 @@ class Viewport(QOpenGLWidget):
         cached — the window's triangle readout uses this."""
         counts = {}
         if self._scene:
-            for obj in self._scene["objects"]:
+            for obj in self._geometry_objects():
                 if obj.get("shape") == "mesh":
                     mesh = self._mesh_for(obj)
                     if mesh is not None:
@@ -743,7 +909,11 @@ class Viewport(QOpenGLWidget):
         primitives use their analytic bounds; mesh objects use the
         bounds of the asset's vertices (an unloadable mesh falls back
         to the same 100 cm box local_bounds uses for unknown
-        shapes)."""
+        shapes). A light has no mesh bounds; geometry callers use
+        _geometry_objects(), and the tiny box here only keeps a
+        stray direct call harmless."""
+        if self._is_light(obj):
+            return (-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)
         if obj.get("shape") == "mesh":
             mesh = self._mesh_for(obj)
             if mesh is not None:
@@ -887,7 +1057,7 @@ class Viewport(QOpenGLWidget):
         change — the one lifecycle gap T1 left behind."""
         if self._scene is None:
             return
-        live = {o["id"] for o in self._scene["objects"]}
+        live = {o["id"] for o in self._geometry_objects()}
         stale = [oid for oid in self._vbos if oid not in live]
         for oid in stale:
             self._destroy_entry(self._vbos.pop(oid))
@@ -963,7 +1133,8 @@ class Viewport(QOpenGLWidget):
         data. The window owns explicit primitive/import conversion;
         the viewport never silently changes scene data here."""
         obj = self._object_by_id(object_id)
-        if obj is None or not isinstance(obj.get("mesh_data"), dict):
+        if obj is None or self._is_light(obj) \
+                or not isinstance(obj.get("mesh_data"), dict):
             return False
         try:
             meshfile_mod.validate_mesh(obj["mesh_data"])
@@ -1420,7 +1591,16 @@ class Viewport(QOpenGLWidget):
                     except Exception:
                         pass
             self._edit_overlay_cache = None
+        for gl_obj in (self._light_icon_vao, self._light_icon_vbo):
+            if gl_obj is not None:
+                try:
+                    gl_obj.destroy()
+                except Exception:
+                    pass
+        self._light_icon_vao = None
+        self._light_icon_vbo = None
         self._programs = {}
+        self._pbr_programs = {}
         self._mesh_assets = {}
         self._mesh_paths = {}
         self._inline_meshes = {}
@@ -2108,10 +2288,13 @@ class Viewport(QOpenGLWidget):
         return maps
 
     def span(self):
-        if not self._scene or not self._scene["objects"]:
+        # Geometry only (C3): a distant sun or spot must not grow
+        # the grid, camera distance, or far plane.
+        objects = self._geometry_objects()
+        if not objects:
             return 200.0
         span = 0.0
-        for obj in self._scene["objects"]:
+        for obj in objects:
             mn, mx = self._object_bounds(obj)
             size = max(mx[i] - mn[i] for i in range(3))
             span = max(span, size)
@@ -2120,14 +2303,14 @@ class Viewport(QOpenGLWidget):
         return max(span, 50.0)
 
     def frame(self):
-        if self._scene and self._scene["objects"]:
-            cx = sum(o.get("position", [0, 0, 0])[0]
-                     for o in self._scene["objects"]) / len(self._scene["objects"])
-            cy = sum(o.get("position", [0, 0, 0])[1]
-                     for o in self._scene["objects"]) / len(self._scene["objects"])
-            cz = sum(o.get("position", [0, 0, 0])[2]
-                     for o in self._scene["objects"]) / len(self._scene["objects"])
-            self.target = (cx, cy, cz)
+        # The target is the geometry's centre (C3), exactly the old
+        # average with light objects left out of both sums and the
+        # count, so migrating lights into objects moves no camera.
+        objects = self._geometry_objects()
+        if objects:
+            self.target = tuple(
+                sum(o.get("position", [0, 0, 0])[i] for o in objects)
+                / len(objects) for i in range(3))
         else:
             self.target = (0.0, 0.0, 0.0)
         self.distance = self.span() * 1.6
@@ -2202,6 +2385,7 @@ class Viewport(QOpenGLWidget):
         gl.glClearColor(0.09, 0.09, 0.10, 1.0)
         try:
             self._programs = shader_mod.compile_all()
+            self._pbr_programs = {3: self._programs["pbr_lite"]}
         except shader_mod.ShaderError as exc:
             self._shader_error = str(exc)
             QtCore.QTimer.singleShot(0, self._show_shader_error)
@@ -2210,15 +2394,17 @@ class Viewport(QOpenGLWidget):
         self._build_shadow_map()
 
     def _show_shader_error(self):
-        """Plain error dialog, once, when the renderer could not start.
-        Deferred out of initializeGL so it never pops during a paint."""
+        """Plain error dialog, once per failure, when the renderer
+        could not start or a light count could not compile (C3).
+        Deferred so it never pops during initializeGL or a paint."""
         if self._shader_error is None or self._shader_error_shown:
             return
         self._shader_error_shown = True
+        opening = ("Reblend could not draw this scene's lights:\n\n"
+                   if self._light_shader_error_count is not None
+                   else "Reblend could not start its 3D renderer:\n\n")
         QtWidgets.QMessageBox.critical(
-            self, "Graphics error",
-            "Reblend could not start its 3D renderer:\n\n"
-            + self._shader_error)
+            self, "Graphics error", opening + self._shader_error)
 
     def resizeGL(self, width, height):
         if self._gl is not None:
@@ -2239,15 +2425,26 @@ class Viewport(QOpenGLWidget):
 
     def paintGL(self):
         gl = self._gl
-        if gl is None or self._shader_error is not None:
+        if gl is None or (self._shader_error is not None
+                          and self._light_shader_error_count is None):
             return
+        # A C3 light-count failure is not a dead renderer: the grid,
+        # icons, and modelling modes still paint, and a changed
+        # visible count gets its own compile attempt in the shaded
+        # pass. Only an init failure stops the paint outright.
         # Frame stats (UI10): one perf_counter pair around the paint
-        # — the measurement itself costs nothing measurable.
+        # — the measurement itself costs nothing measurable. The
+        # shaded light count rides along so light_cost_info() can
+        # name what its last measured frame actually contained.
+        light_count = (len(self._visible_light_objects())
+                       if self._scene
+                       and self._effective_shading_mode() == "shaded"
+                       else None)
         start = time.perf_counter()
         try:
             self._paint_scene(gl)
         finally:
-            self._record_frame(start)
+            self._record_frame(start, light_count)
 
     def _paint_scene(self, gl):
         # Test hook (UI11): a slow scene, simulated.
@@ -2288,7 +2485,7 @@ class Viewport(QOpenGLWidget):
             self._target_fbo = self.defaultFramebufferObject()
             self._target_size = (max(1, self.width()),
                                  max(1, self.height()))
-        # Shadow pass first (T5): the scene from the key light into
+        # Shadow pass first (T5): the scene from the shadow light into
         # the depth map. It runs on every Shaded paint, which is
         # also every scene change — Qt only repaints when something
         # asked for one — and it costs one more draw of the scene's
@@ -2298,8 +2495,11 @@ class Viewport(QOpenGLWidget):
         light_space = None
         if self._scene and self._shadow_fbo is not None \
                 and self._effective_shading_mode() == "shaded":
+            # None with no visible designated shadow light (C3):
+            # no map is rendered and the shaded pass is unshadowed.
             light_space = self._light_space_matrix()
-            self._render_shadow_map(gl, light_space)
+            if light_space is not None:
+                self._render_shadow_map(gl, light_space)
         gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
         proj, view = self._matrices()
         self._draw_grid(gl, proj, view)
@@ -2310,6 +2510,10 @@ class Viewport(QOpenGLWidget):
             # scene content, so they need the depth buffer filled and
             # must not write to it themselves.
             self._draw_particles(gl, proj, view)
+            # Light icons (C3) over the scene, under the selected
+            # object's gizmo; the method itself refuses suppressed
+            # and full-quality clean renders.
+            self._draw_light_icons(gl, proj, view)
             if self.selected_id:
                 if self._edit_object_id is None:
                     self._draw_selection(gl, proj, view)
@@ -2350,6 +2554,38 @@ class Viewport(QOpenGLWidget):
         if avg_ms <= 0:
             return None, avg_ms, n
         return 1000.0 / avg_ms, avg_ms, n
+
+    def light_cost_info(self):
+        """Measured light cost for the window (C3), as a plain dict:
+
+        ``count`` is the visible lights right now;
+        ``last_frame_ms`` and ``measured_count`` describe the last
+        shaded paint frame stats accepted (both None before one);
+        ``frame_budget_ms`` is the existing 24 fps budget;
+        ``shader_error`` is the current plain shader error, if any;
+        and ``warning`` is a plain sentence only when that measured
+        frame had this same nonzero count and really took longer
+        than the budget. There is no count threshold, cap, or
+        refusal: many fast lights warn about nothing, and a heavy
+        frame is reported as a measurement, not blamed on a number
+        Reblend picked."""
+        count = len(self._visible_light_objects())
+        warning = None
+        if count and self._last_light_frame_count == count \
+                and self._last_light_frame_ms is not None \
+                and self._last_light_frame_ms > FRAME_BUDGET_MS:
+            noun = "light" if count == 1 else "lights"
+            warning = (
+                f"{count} {noun} on; the last shaded frame took "
+                f"{self._last_light_frame_ms:.1f} ms, over the "
+                f"{FRAME_BUDGET_MS:.1f} ms 24 fps budget. Every "
+                "light is still being drawn.")
+        return {"count": count,
+                "last_frame_ms": self._last_light_frame_ms,
+                "measured_count": self._last_light_frame_count,
+                "frame_budget_ms": FRAME_BUDGET_MS,
+                "warning": warning,
+                "shader_error": self._shader_error}
 
     # -- shading modes (SHD) ---------------------------------------------
     @property
@@ -2414,7 +2650,7 @@ class Viewport(QOpenGLWidget):
             return QUALITY_LEVELS[0]
         return QUALITY_LEVELS[self._quality_level]
 
-    def _record_frame(self, start):
+    def _record_frame(self, start, light_count=None):
         now = time.perf_counter()
         if self._skip_next_frame_time:
             self._skip_next_frame_time = False
@@ -2428,7 +2664,16 @@ class Viewport(QOpenGLWidget):
                       and (start - self._last_paint_end) * 1000.0
                       <= TUNER_CONTINUOUS_GAP_MS)
         self._last_paint_end = now
-        self._record_frame_time((now - start) * 1000.0, continuous)
+        cost_ms = (now - start) * 1000.0
+        if light_count is not None \
+                and self._light_shader_error_count != light_count:
+            # Before _record_frame_time emits, so a window listening
+            # for frame stats reads this paint in light_cost_info().
+            # A failed light compile drew no shaded objects, so its
+            # time is not a light measurement.
+            self._last_light_frame_ms = cost_ms
+            self._last_light_frame_count = light_count
+        self._record_frame_time(cost_ms, continuous)
 
     def _record_frame_time(self, cost_ms, continuous):
         """Feed one measured paint cost (ms) into the rolling
@@ -2518,34 +2763,134 @@ class Viewport(QOpenGLWidget):
                 self._tuner_settle = TUNER_SETTLE_FRAMES
                 self.update()
 
-    def _light_uniforms(self, prog):
-        """Set the pbr_lite light uniforms from the scene lights."""
-        lights = (self._scene or {}).get("lights", []) if self._scene else []
+    @classmethod
+    def _light_position(cls, sampled):
+        values = sampled.get("position")
+        if not isinstance(values, (list, tuple)):
+            values = []
+        return tuple(cls._light_number(
+            values[i] if i < len(values) else 0.0, 0.0)
+            for i in range(3))
+
+    def _ensure_pbr_program(self, light_count):
+        """The cached PBR program for exactly this many visible
+        lights (C3), compiling it once when the count first
+        appears. Exact counts keep the migrated three on the launch
+        program and make the shader arrays the scene's real size;
+        the cache means adding and removing a light does not
+        recompile a count already seen. There is no cap: a card
+        that cannot compile, link, or expose every light uniform
+        sets the plain _shader_error state (and shows it once) and
+        returns None, rather than drawing a trimmed scene. That
+        one failed count is remembered so paints do not hammer the
+        driver; any other count is tried for real, and a success
+        clears the error."""
+        prog = self._pbr_programs.get(light_count)
+        if prog is None and self._light_shader_error_count == light_count:
+            return None
+        if prog is None:
+            try:
+                prog = shader_mod.compile_pbr_lite(light_count)
+                if light_count:
+                    names = ["uShadowLightIndex"]
+                    for i in range(light_count):
+                        names += [f"uLightPos[{i}]",
+                                  f"uLightColor[{i}]",
+                                  f"uLightDirection[{i}]",
+                                  f"uLightType[{i}]",
+                                  f"uLightParams[{i}]"]
+                    missing = [name for name in names
+                               if prog.uniformLocation(name) < 0]
+                    if missing:
+                        raise shader_mod.ShaderError(
+                            "the graphics driver linked the shader "
+                            f"without {missing[0]}"
+                            + (f" and {len(missing) - 1} more light "
+                               "uniforms" if len(missing) > 1 else "")
+                            + ", so not every light could be sent "
+                              "to the card")
+            except shader_mod.ShaderError as exc:
+                self._shader_error = (
+                    "This graphics card could not build the shaded "
+                    f"renderer for {light_count} visible lights. No "
+                    "lights were dropped or changed. Delete "
+                    "a light to try another count, or keep working "
+                    "in a modelling mode.\n\n"
+                    f"Driver said: {exc}")
+                self._light_shader_error_count = light_count
+                self._shader_error_shown = False
+                QtCore.QTimer.singleShot(0, self._show_shader_error)
+                return None
+            self._pbr_programs[light_count] = prog
+        if self._light_shader_error_count is not None:
+            self._light_shader_error_count = None
+            self._shader_error = None
+            self._shader_error_shown = False
+        self._programs["pbr_lite"] = prog
+        return prog
+
+    def _light_uniforms(self, prog, lights=None):
+        """Set ambient and every visible light on a count-matched
+        PBR program (C3). Ambient is the sole scene ``lights``
+        entry, read with the old fallback and multiplication.
+        Direct lights upload in scene order from their sampled
+        transforms, one array element at a time -- PySide6 array
+        uploads are not trusted here -- and scalar values go
+        through the raw _set_scalar calls. The designated shadow
+        light's index is -1 when none is visible. A migrated point
+        therefore gets its old position, colour times intensity,
+        falloff 0, and radius 0 in its old scene place."""
+        if lights is None:
+            lights = self._visible_light_objects()
         ambient = (0.35, 0.35, 0.35)
-        slots = {}
-        for light in lights:
-            kind = light.get("kind")
-            if kind == "ambient":
-                r, g, b = hex_to_rgb(light.get("color", "#ffffff"))
-                inten = float(light.get("intensity", 0.35))
+        entries = (self._scene or {}).get("lights", [])
+        for entry in entries if isinstance(entries, list) else []:
+            if isinstance(entry, dict) \
+                    and entry.get("kind") == "ambient":
+                r, g, b = hex_to_rgb(entry.get("color", "#ffffff"))
+                inten = self._light_number(
+                    entry.get("intensity", 0.35), 0.35)
                 ambient = (r * inten, g * inten, b * inten)
-            elif kind in ("key", "fill", "rim"):
-                slots[kind] = light
         prog.setUniformValue("uAmbient", QtGui.QVector3D(*ambient))
         eye = self.camera_position()
         prog.setUniformValue("uViewPos", QtGui.QVector3D(*eye))
-        for i, slot in enumerate(("key", "fill", "rim")):
-            light = slots.get(slot)
-            if light is None:
-                pos, color = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
-            else:
-                r, g, b = hex_to_rgb(light.get("color", "#ffffff"))
-                inten = float(light.get("intensity", 0.8))
-                p = light.get("position", [0, 0, 0])
-                pos = (float(p[0]), float(p[1]), float(p[2]))
-                color = (r * inten, g * inten, b * inten)
-            prog.setUniformValue(f"uLightPos[{i}]", QtGui.QVector3D(*pos))
-            prog.setUniformValue(f"uLightColor[{i}]", QtGui.QVector3D(*color))
+        shadow = self._shadow_light(lights)
+        shadow_index = next(
+            (i for i, obj in enumerate(lights)
+             if shadow is not None and obj.get("id") == shadow.get("id")),
+            -1)
+        _set_scalar(self._gl, prog, "uShadowLightIndex", shadow_index)
+        for i, obj in enumerate(lights):
+            sampled = self._sampled_light(obj)
+            data = self._light_data(obj)
+            r, g, b = hex_to_rgb(data.get("color", "#ffffff"))
+            inten = self._light_number(data.get("intensity", 0.8), 0.8)
+            angle = self._light_number(
+                data.get("spot_angle", 45.0), 45.0, 0.0, 180.0)
+            blend = self._light_number(
+                data.get("spot_blend", 0.25), 0.25, 0.0, 1.0)
+            outer = math.radians(angle / 2.0)
+            inner = outer * (1.0 - blend)
+            params = (self._light_number(
+                          data.get("falloff", 0.0), 0.0, 0.0),
+                      self._light_number(
+                          data.get("radius", 0.0), 0.0, 0.0),
+                      math.cos(outer), math.cos(inner))
+            prog.setUniformValue(
+                f"uLightPos[{i}]",
+                QtGui.QVector3D(*self._light_position(sampled)))
+            prog.setUniformValue(
+                f"uLightColor[{i}]",
+                QtGui.QVector3D(r * inten, g * inten, b * inten))
+            prog.setUniformValue(
+                f"uLightDirection[{i}]",
+                QtGui.QVector3D(*self._light_direction_for(sampled)))
+            _set_scalar(self._gl, prog, f"uLightType[{i}]",
+                        shader_mod.LIGHT_TYPE_CODES[
+                            self._light_type(obj)])
+            prog.setUniformValue(f"uLightParams[{i}]",
+                                 QtGui.QVector4D(*params))
+        return lights
 
     # -- shadow map (T5) -------------------------------------------------
     def _build_shadow_map(self, size=SHADOW_MAP_SIZE):
@@ -2625,57 +2970,83 @@ class Viewport(QOpenGLWidget):
             return
         self._build_shadow_map(size)
 
-    def _key_light_position(self):
-        """The key light's position, or the default key position when
-        the scene has no key light."""
-        if self._scene:
-            for light in self._scene.get("lights", []):
-                if light.get("kind") == "key":
-                    p = light.get("position", [0, 0, 0])
-                    return (float(p[0]), float(p[1]), float(p[2]))
-        return (-300.0, -300.0, 400.0)
-
     def _scene_aabb(self):
-        """World-space bounds of the scene at the current frame:
-        every object's local bounds corners through its model matrix
-        (which samples the animation). Falls back to a 200 cm box
-        for an empty scene."""
+        """World-space bounds of the geometry at the current frame:
+        every geometry object's local bounds corners through its
+        model matrix (which samples the animation). Lights never
+        widen the shadow box (C3). Falls back to a 200 cm box when
+        there is no geometry."""
         mn = [float("inf")] * 3
         mx = [float("-inf")] * 3
-        if self._scene:
-            for obj in self._scene["objects"]:
-                lo, hi = self._object_bounds(obj)
-                model = self._model_matrix(obj)
-                for cx in (lo[0], hi[0]):
-                    for cy in (lo[1], hi[1]):
-                        for cz in (lo[2], hi[2]):
-                            w = apply_matrix(model, (cx, cy, cz))
-                            for i in range(3):
-                                mn[i] = min(mn[i], w[i])
-                                mx[i] = max(mx[i], w[i])
+        for obj in self._geometry_objects():
+            lo, hi = self._object_bounds(obj)
+            model = self._model_matrix(obj)
+            for cx in (lo[0], hi[0]):
+                for cy in (lo[1], hi[1]):
+                    for cz in (lo[2], hi[2]):
+                        w = apply_matrix(model, (cx, cy, cz))
+                        for i in range(3):
+                            mn[i] = min(mn[i], w[i])
+                            mx[i] = max(mx[i], w[i])
         if mn[0] == float("inf"):
             return (-100.0, -100.0, -100.0), (100.0, 100.0, 100.0)
         return tuple(mn), tuple(mx)
 
     def _light_space_matrix(self):
-        """Ortho projection * view from the key light, covering the
-        scene's bounds. The box is computed from the scene AABB in
-        light space each paint, so it fits any scene — nothing here
-        is sized for the tavern example. The key light is treated as
-        directional (the design's "one directional shadow"), with its
-        direction from the light position toward the scene centre."""
+        """Ortho projection * view for the one shadow map, or None
+        with no visible designated shadow light (C3).
+
+        The box is computed from the geometry AABB in light space
+        each paint, so it fits any scene. A point light keeps the
+        old single-map behaviour exactly: from its sampled position
+        toward the scene centre, which is what makes a migrated
+        Key shadow land where it always did. A spot uses its sampled
+        direction from its position; a sun has no position in the
+        maths, so its eye sits back along its direction from the
+        scene centre by the scene diagonal plus 100 cm. All three
+        share the old ortho fitting and margin. This is still one
+        ortho map -- no picker, cache, cube map, or perspective
+        spot map is smuggled in here. A spot pointed wholly away
+        from the geometry has no positive depth range and returns
+        None instead of an inside-out projection."""
+        obj = self._shadow_light()
+        if obj is None:
+            return None
         mn, mx = self._scene_aabb()
         center = tuple((mn[i] + mx[i]) / 2.0 for i in range(3))
-        light_pos = self._key_light_position()
-        direction = tuple(center[i] - light_pos[i] for i in range(3))
-        length = math.sqrt(sum(v * v for v in direction)) or 1.0
-        direction = tuple(v / length for v in direction)
+        sampled = self._sampled_light(obj)
+        light_type = self._light_type(obj)
+        if light_type == "sun":
+            direction = self._light_direction_for(sampled)
+            diagonal = math.sqrt(sum((mx[i] - mn[i]) ** 2
+                                     for i in range(3)))
+            light_pos = tuple(center[i] - direction[i]
+                              * (diagonal + 100.0) for i in range(3))
+            target = center
+        elif light_type == "spot":
+            light_pos = self._light_position(sampled)
+            direction = self._light_direction_for(sampled)
+            target = tuple(light_pos[i] + direction[i] for i in range(3))
+        else:
+            light_pos = self._light_position(sampled)
+            direction = tuple(center[i] - light_pos[i] for i in range(3))
+            length = math.sqrt(sum(v * v for v in direction))
+            if length < 1e-12:
+                # The one case the old lookAt could not describe: a
+                # point exactly at the centre. Down is a real,
+                # stable direction instead of a degenerate matrix.
+                direction = (0.0, 0.0, -1.0)
+                target = tuple(light_pos[i] + direction[i]
+                               for i in range(3))
+            else:
+                direction = tuple(v / length for v in direction)
+                target = center
         # lookAt breaks when the view direction is parallel to the up
         # vector (a light straight overhead); fall back to +Y then.
         up = (0.0, 0.0, 1.0) if abs(direction[2]) < 0.99 else (0.0, 1.0, 0.0)
         view = QtGui.QMatrix4x4()
         view.lookAt(QtGui.QVector3D(*light_pos),
-                    QtGui.QVector3D(*center),
+                    QtGui.QVector3D(*target),
                     QtGui.QVector3D(*up))
         # The AABB corners in light space give the ortho box.
         xs, ys, zs = [], [], []
@@ -2693,13 +3064,15 @@ class Viewport(QOpenGLWidget):
         # the closest corner's distance, the far plane the farthest.
         near = max(1.0, -max(zs) - margin)
         far = -min(zs) + margin
+        if far <= near:
+            return None
         proj = QtGui.QMatrix4x4()
         proj.ortho(min(xs) - margin, max(xs) + margin,
                    min(ys) - margin, max(ys) + margin, near, far)
         return proj * view
 
     def _render_shadow_map(self, gl, light_space):
-        """Shadow pass: draw every casting object from the key light
+        """Shadow pass: draw every casting geometry object from the light
         into the depth map. Slope-scale polygon offset (plus the
         fragment shader's bias) keeps surfaces from shadowing
         themselves. The default framebuffer is the widget's own FBO,
@@ -2715,7 +3088,7 @@ class Viewport(QOpenGLWidget):
         prog = self._programs["depth"]
         prog.bind()
         prog.setUniformValue("uLightSpace", light_space)
-        for obj in self._scene["objects"]:
+        for obj in self._geometry_objects():
             if not obj.get("cast_shadow", True):
                 continue
             # PKL: a hidden object casts no shadow either.
@@ -2886,9 +3259,9 @@ class Viewport(QOpenGLWidget):
                               sampled["scale"])
 
     def _draw_objects(self, gl, proj, view, light_space):
-        """Draw the scene's objects in the effective shading mode
-        (SHD). Shaded is the full material pass, byte for byte the
-        draw that was here before the modes existed; Wireframe
+        """Draw the scene's geometry in the effective shading mode
+        (SHD; light objects are never geometry, C3). Shaded is the
+        full material pass; Wireframe
         draws the cached edge buffers; Solid and Matcap share the
         cheap shader. Hidden objects draw in no mode, and the
         grid, particles, selection, edit overlay, and gizmo around
@@ -2916,7 +3289,7 @@ class Viewport(QOpenGLWidget):
         prog.setUniformValue("uView", view)
         _set_scalar(gl, prog, "uAlpha", 1.0)
         _set_scalar(gl, prog, "uPointSize", 1.0)
-        for obj in self._scene["objects"]:
+        for obj in self._geometry_objects():
             if obj.get("visible", True) is False:
                 continue
             entry = self._ensure_wireframe(obj)
@@ -2945,7 +3318,7 @@ class Viewport(QOpenGLWidget):
         prog.setUniformValue("uProj", proj)
         prog.setUniformValue("uView", view)
         _set_scalar(gl, prog, "uMode", 1 if mode == "matcap" else 0)
-        for obj in self._scene["objects"]:
+        for obj in self._geometry_objects():
             if obj.get("visible", True) is False:
                 continue
             _buf, vao, _ibo, count, indexed, _key = self._ensure_vbo(obj)
@@ -2969,7 +3342,15 @@ class Viewport(QOpenGLWidget):
         prog.release()
 
     def _draw_objects_shaded(self, gl, proj, view, light_space):
-        prog = self._programs["pbr_lite"]
+        lights = self._visible_light_objects()
+        prog = self._ensure_pbr_program(len(lights))
+        if prog is None:
+            # The card could not build this exact light count. The
+            # plain shader error is already set and queued; drawing
+            # with another count would silently drop or invent a
+            # light, so the shaded geometry does not draw.
+            self._map_warnings = []
+            return
         prog.bind()
         prog.setUniformValue("uProj", proj)
         prog.setUniformValue("uView", view)
@@ -2989,7 +3370,7 @@ class Viewport(QOpenGLWidget):
         _set_scalar(gl, prog, "uProcRoughness",
                     PROCEDURAL_ROUGHNESS_UNIT)
         map_warnings = []
-        self._light_uniforms(prog)
+        self._light_uniforms(prog, lights)
         # Shadow map on texture unit 1 (T5); material textures stay
         # on unit 0. With no shadow map (build failed), the light
         # space is the identity and every object renders unshadowed.
@@ -3001,7 +3382,7 @@ class Viewport(QOpenGLWidget):
             gl.glActiveTexture(GL_TEXTURE0)
         else:
             prog.setUniformValue("uLightSpace", QtGui.QMatrix4x4())
-        for obj in self._scene["objects"]:
+        for obj in self._geometry_objects():
             # PKL: an object a pack (or a future eye toggle) hid
             # does not draw. The key is additive — old scenes
             # without it draw everything, as before.
@@ -3185,10 +3566,178 @@ class Viewport(QOpenGLWidget):
         gl.glDepthMask(True)
         prog.release()
 
+    def _light_icon_vertices(self):
+        """Interleaved line vertices for every visible light icon.
+
+        Icons are sized from each light's camera distance, so they
+        stay about the same size on screen wherever the light is,
+        and object scale never enters. The centre circle always
+        faces the camera. A point has short rays and no direction;
+        a sun has long rays plus a world-space direction arrow; a
+        spot has its real cone angle (the cone edge is a fixed
+        screen-size length, so even a 180 degree cone is drawn
+        truthfully without becoming enormous). The selected light
+        turns white and gains a yellow outer ring instead of a
+        mesh selection box it does not have."""
+        verts = []
+
+        def cross(a, b):
+            return (a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0])
+
+        def unit(v, fallback):
+            length = math.sqrt(sum(x * x for x in v))
+            return (tuple(x / length for x in v) if length > 1e-12
+                    else fallback)
+
+        def offset(center, first, first_scale,
+                   second=(0.0, 0.0, 0.0), second_scale=0.0):
+            return tuple(center[i] + first[i] * first_scale
+                         + second[i] * second_scale for i in range(3))
+
+        def line(a, b, color):
+            verts.extend([*a, *color, *b, *color])
+
+        def circle(center, u, v, radius, color, segments=24):
+            points = []
+            for i in range(segments):
+                angle = 2.0 * math.pi * i / segments
+                points.append(offset(center, u, math.cos(angle) * radius,
+                                     v, math.sin(angle) * radius))
+            for i in range(segments):
+                line(points[i], points[(i + 1) % segments], color)
+            return points
+
+        def basis(direction):
+            reference = ((0.0, 0.0, 1.0) if abs(direction[2]) < 0.9
+                         else (0.0, 1.0, 0.0))
+            u = unit(cross(reference, direction), (1.0, 0.0, 0.0))
+            return u, cross(direction, u)
+
+        eye = self.camera_position()
+        forward = unit(tuple(self.target[i] - eye[i] for i in range(3)),
+                       (0.0, 1.0, 0.0))
+        right = unit(cross(forward, (0.0, 0.0, 1.0)), (1.0, 0.0, 0.0))
+        up = cross(right, forward)
+        for obj in self._visible_light_objects():
+            sampled = self._sampled_light(obj)
+            center = self._light_position(sampled)
+            light_type = self._light_type(obj)
+            selected = obj.get("id") == self.selected_id
+            color = (LIGHT_ICON_SELECTED_COLOR if selected
+                     else LIGHT_ICON_COLORS[light_type])
+            distance = math.sqrt(sum((center[i] - eye[i]) ** 2
+                                     for i in range(3)))
+            size = max(distance, 1.0) * 0.025
+            circle(center, right, up, size, color)
+            circle(center, right, up, size * 0.22, color, segments=12)
+            if selected:
+                circle(center, right, up, size * 1.5,
+                       LIGHT_ICON_HIGHLIGHT_COLOR)
+            if light_type in ("point", "sun"):
+                outer = size * (2.1 if light_type == "sun" else 1.75)
+                for i in range(8):
+                    angle = math.pi * i / 4.0
+                    ray = tuple(right[j] * math.cos(angle)
+                                + up[j] * math.sin(angle)
+                                for j in range(3))
+                    line(offset(center, ray, size * 1.25),
+                         offset(center, ray, outer), color)
+            if light_type == "sun":
+                direction = self._light_direction_for(sampled)
+                end = offset(center, direction, size * 3.6)
+                line(center, end, color)
+                u, v = basis(direction)
+                back = offset(end, direction, -size * 0.55)
+                for axis in (u, v):
+                    line(end, offset(back, axis, size * 0.28), color)
+                    line(end, offset(back, axis, -size * 0.28), color)
+            elif light_type == "spot":
+                direction = self._light_direction_for(sampled)
+                angle = self._light_number(
+                    self._light_data(obj).get("spot_angle", 45.0),
+                    45.0, 0.0, 180.0)
+                half = math.radians(angle / 2.0)
+                length = size * 3.6
+                end = offset(center, direction, length * math.cos(half))
+                radius = length * math.sin(half)
+                line(center, end, color)
+                if radius > 1e-9:
+                    u, v = basis(direction)
+                    points = circle(end, u, v, radius, color)
+                    for point in points[::3]:
+                        line(center, point, color)
+        return verts
+
+    def _draw_light_icons(self, gl, proj, view):
+        """Draw the light icons through the lines program, depth
+        test off so a light inside or behind geometry can still be
+        found. One dynamic buffer is re-uploaded each interactive
+        paint; suppressed and full-quality renders return before
+        any GL call."""
+        if not self._scene or not self._light_icons_visible():
+            return
+        verts = self._light_icon_vertices()
+        if not verts:
+            return
+        if self._light_icon_vao is None:
+            self._light_icon_vao, self._light_icon_vbo, count = \
+                _line_vao(gl, verts)
+        else:
+            flat = array("f", verts)
+            self._light_icon_vbo.bind()
+            self._light_icon_vbo.allocate(flat.tobytes(),
+                                          len(flat.tobytes()))
+            self._light_icon_vbo.release()
+            count = len(flat) // 6
+        prog = self._programs["lines"]
+        gl.glDisable(GL_DEPTH_TEST)
+        prog.bind()
+        prog.setUniformValue("uProj", proj)
+        prog.setUniformValue("uView", view)
+        prog.setUniformValue("uModel", QtGui.QMatrix4x4())
+        _set_scalar(gl, prog, "uAlpha", 1.0)
+        _set_scalar(gl, prog, "uPointSize", 1.0)
+        self._light_icon_vao.bind()
+        gl.glDrawArrays(GL_LINES, 0, count)
+        self._light_icon_vao.release()
+        prog.release()
+        gl.glEnable(GL_DEPTH_TEST)
+
+    def _pick_light_icon(self, x, y):
+        """The visible light whose icon centre is nearest pixel
+        (x, y), within the icon's pixel radius, or None. Screen
+        distance is the test because the icon is screen-sized; a
+        light has no mesh box to ray-test. Hidden icons (a render
+        or full quality) pick nothing."""
+        if not self._light_icons_visible():
+            return None
+        lights = self._visible_light_objects()
+        if not lights:
+            return None
+        identity = [[1.0 if i == j else 0.0 for j in range(4)]
+                    for i in range(4)]
+        projected = self._project_local_points(
+            [self._light_position(self._sampled_light(obj))
+             for obj in lights], identity)
+        best, best_key = None, None
+        for obj, point in zip(lights, projected):
+            if point is None or not -1.0 <= point[2] <= 1.0:
+                continue
+            distance = math.hypot(point[0] - x, point[1] - y)
+            key = (distance, point[2])
+            if distance <= LIGHT_ICON_PICK_RADIUS_PX \
+                    and (best_key is None or key < best_key):
+                best, best_key = obj.get("id"), key
+        return best
+
     def _draw_selection(self, gl, proj, view):
         obj = next((o for o in self._scene["objects"]
                     if o["id"] == self.selected_id), None)
-        if obj is None or self._sel_vao is None:
+        if obj is None or self._is_light(obj) or self._sel_vao is None:
+            # A selected light is the white icon with its yellow
+            # ring (C3), never a box around bounds it does not have.
             return
         mn, mx = self._object_bounds(obj)
         model = self._model_matrix(obj)
@@ -3424,16 +3973,22 @@ class Viewport(QOpenGLWidget):
         return origin, tuple(v / length for v in direction)
 
     def pick(self, x, y):
-        """Object id under pixel (x, y), or None. Ray vs per-object box."""
-        if not self._scene or not self._scene["objects"]:
+        """Object id under pixel (x, y), or None. A light icon
+        within its pixel radius wins first (C3: it draws over the
+        scene, so it picks over it too); otherwise a ray against
+        geometry boxes only."""
+        if not self._scene or not self._scene.get("objects"):
             return None
+        light_id = self._pick_light_icon(x, y)
+        if light_id is not None:
+            return light_id
         ray = self._pick_ray(x, y)
         if ray is None:
             return None
         origin, direction = ray
         eye = self.camera_position()
         best, best_dist = None, float("inf")
-        for obj in self._scene["objects"]:
+        for obj in self._geometry_objects():
             model = self._model_matrix(obj)
             inv_model = mat_inverse(model)
             local_o = apply_matrix(inv_model, origin)

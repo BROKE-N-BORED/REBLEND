@@ -4,7 +4,17 @@ Scene JSON (format v2, T6):
   {
     "name": "...", "version": 2,
     "objects": [ { "id", "name", "shape", "params",
-                   "kind": "object" | "emitter" (default "object"),
+                   "kind": "object" | "emitter" | "light"
+                           (default "object"),
+                   "light": { ... } (light objects only, C3 — shape
+                           is "light", params is {}, and the dict is
+                           {type: "sun"|"point"|"spot", color,
+                           intensity, falloff, radius, spot_angle,
+                           spot_blend, shadow}; see
+                           default_light_params. A light shines
+                           along its rotated local -Z, so rotation
+                           [0, 0, 0] is straight down — see
+                           light_direction),
                    "emitter": { ... } (emitter objects only, T16 — see
                            default_emitter_params: shape, rate, lifetime,
                            speed, size, colors, opacity, gravity factor,
@@ -55,9 +65,14 @@ Scene JSON (format v2, T6):
                                  Design 8; missing in old scenes,
                                  defaults apply) } } ],
     "cameras": [ { "name", "position": [x, y, z], "look_at": [x, y, z] } ],
-    "lights":  [ { "name", "kind": "key"|"fill"|"rim"|"ambient",
+    "lights":  [ { "name", "kind": "ambient",
                    "position": [x, y, z], "color": "#rrggbb",
-                   "intensity": 0..1 } ],
+                   "intensity": float } ]
+               (C3 — the ambient entry is the SOLE entry left here;
+               real lights are scene objects, above. An old scene's
+               "key"/"fill"/"rim" entries migrate at load into point
+               light objects with falloff 0, in key/fill/rim shading
+               order, so an old scene shades exactly as before),
     "world": { "gravity": [0, 0, -981], "wind": [0, 0, 0],
                "wind_gust": { "amplitude": 0.0, "frequency": 0.0 } }
                (T16 — scene gravity + wind for particles/physics;
@@ -76,10 +91,11 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import uuid
 
-from .geometry import default_params
+from .geometry import apply_matrix, compose_matrix, default_params
 from .image_maps import (DEFAULT_ALPHA_CUTOFF, DEFAULT_EMISSIVE_STRENGTH,
                          map_number, normalize_map_transform,
                          normalize_maps)
@@ -523,7 +539,229 @@ def new_emitter(name=None, position=None, params=None):
     return obj
 
 
+# Lights (C3). A real light is a scene OBJECT: kind "light", shape
+# "light", params {}, the normal id / name / position / rotation /
+# scale / visible fields, and a "light" dict (default_light_params).
+# It is never geometry: no mesh, no emitter dict, no triangles, and
+# the exporters skip it with a warning naming it. Direction is the
+# object's rotated local -Z (light_direction), so rotation
+# [0, 0, 0] shines straight down in this z-up world; a sun uses
+# only that direction, a spot aims its cone along it, and a point
+# light ignores it. Ambient is not an object — it stays the sole
+# legacy scene["lights"] entry, because it has no place in the
+# scene to select or move.
+LIGHT_TYPES = ("sun", "point", "spot")
+_LIGHT_NAMES = {"sun": "Sun", "point": "Point", "spot": "Spot"}
+# Per-type starting values for a NEW light. Intensity is a plain
+# multiplier on the color (the same numbers the old key/fill/rim
+# slots carried, so 0.9 still means what it meant); point and spot
+# start brighter than a sun because their falloff eats most of it
+# at scene distances. A sun has no distance, so its falloff is 0.
+_LIGHT_TYPE_DEFAULTS = {
+    "sun": {"intensity": 1.0, "falloff": 0.0},
+    "point": {"intensity": 2.0, "falloff": 2.0},
+    "spot": {"intensity": 3.0, "falloff": 2.0},
+}
+# The old fixed slots, in the order the viewport shaded them. The
+# migration appends in THIS order whatever order an old file stored
+# them in, so the shading order of an old scene never changes.
+_LEGACY_LIGHT_SLOTS = ("key", "fill", "rim")
+
+
+def _finite_number(value, default, low=None, high=None):
+    """One tolerant light number: an int, a float, or a numeric
+    string (the old viewport read intensities through float(), so a
+    hand-edited "0.9" worked and still does), clamped to the given
+    range. A bool, NaN, an infinity, or anything unparsable keeps
+    the default — a bad number in a file never reaches a shader."""
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(number):
+        return default
+    if low is not None:
+        number = max(low, number)
+    if high is not None:
+        number = min(high, number)
+    return number
+
+
+def _vector3(value, default):
+    """A tolerant [x, y, z] of finite numbers, or a copy of the
+    default when the value is not exactly three of them."""
+    if isinstance(value, (list, tuple)) and len(value) == 3:
+        vals = [_finite_number(v, None) for v in value]
+        if all(v is not None for v in vals):
+            return vals
+    return list(default)
+
+
+def _light_color(value, default="#ffffff"):
+    """A valid '#rrggbb' exactly as stored (a migrated light keeps
+    its old color string untouched), else the default."""
+    text = str(value or "").strip()
+    if len(text) == 7 and text.startswith("#"):
+        try:
+            int(text[1:], 16)
+            return text
+        except ValueError:
+            pass
+    return default
+
+
+def default_light_params(raw=None, light_type="point"):
+    """The full "light" dict for one light object (C3), normalized
+    from `raw` with defaults, so a missing or partial dict still
+    loads whole and loading never fails on a bad one.
+
+      type        "sun" | "point" | "spot" — a valid stored type
+                  wins, then `light_type`, then "point"
+      color       "#rrggbb"
+      intensity   multiplier on the color, 0 and up, no ceiling
+      falloff     distance falloff exponent, 0 and up, no ceiling;
+                  0 means NO falloff (what the old key/fill/rim
+                  slots did — distance never dimmed them), 2 is
+                  the physical inverse square
+      radius      light size in cm, 0 and up (0 = a hard point)
+      spot_angle  the spot cone's FULL angle in degrees, 0..180
+                  (the half-angle a shader wants is half of this)
+      spot_blend  0..1, how much of the cone edge fades instead of
+                  cutting (0 = a hard edge)
+      shadow      bool; the shadow map follows the first visible
+                  light with this on (shadow_light)
+
+    Every field is always present, whatever the type, so switching
+    a light's type in the inspector loses nothing. The only clamps
+    are the mathematical ones above: how bright a light may be is
+    the user's call, not a cap here."""
+    if not isinstance(raw, dict):
+        raw = {}
+    resolved = raw.get("type")
+    if resolved not in LIGHT_TYPES:
+        resolved = light_type if light_type in LIGHT_TYPES else "point"
+    starting = _LIGHT_TYPE_DEFAULTS[resolved]
+    return {
+        "type": resolved,
+        "color": _light_color(raw.get("color")),
+        "intensity": _finite_number(raw.get("intensity"),
+                                    starting["intensity"], 0.0),
+        "falloff": _finite_number(raw.get("falloff"),
+                                  starting["falloff"], 0.0),
+        "radius": _finite_number(raw.get("radius"), 0.0, 0.0),
+        "spot_angle": _finite_number(raw.get("spot_angle"), 45.0,
+                                     0.0, 180.0),
+        "spot_blend": _finite_number(raw.get("spot_blend"), 0.25,
+                                     0.0, 1.0),
+        "shadow": raw["shadow"] if isinstance(raw.get("shadow"), bool)
+        else True,
+    }
+
+
+def new_light(light_type="point", name=None, position=None,
+              rotation=None, params=None):
+    """A light object (C3): kind "light", shape "light", params {},
+    the normal object fields, and the full "light" dict. An unknown
+    type means "point"; the requested type wins over a type inside
+    `params` (the caller named what it is making), while the rest
+    of `params` overrides the type's starting values. Rotation
+    [0, 0, 0] shines straight down (light_direction). A light
+    casts and receives no shadow itself — it has no surface — so
+    both flags are False, and it carries a plain default material
+    only so object-shaped code never trips over a missing key."""
+    resolved = light_type if light_type in LIGHT_TYPES else "point"
+    overrides = dict(params) if isinstance(params, dict) else {}
+    overrides["type"] = resolved
+    return {
+        "id": uuid.uuid4().hex[:12],
+        "name": name if isinstance(name, str) and name
+        else _LIGHT_NAMES[resolved],
+        "shape": "light",
+        "params": {},
+        "position": _vector3(position, [0.0, 0.0, 0.0]),
+        "rotation": _vector3(rotation, [0.0, 0.0, 0.0]),
+        "scale": [1.0, 1.0, 1.0],
+        "kind": "light",
+        "light": default_light_params(overrides, resolved),
+        "visible": True,
+        "smooth_shading": False,
+        "cast_shadow": False,
+        "receive_shadow": False,
+        "material": default_material(),
+    }
+
+
+def _is_light(obj):
+    """True for a light object. Shape counts as well as kind, so a
+    hand-edited file that lost one of the two still never has its
+    light tessellated, exported, or collided with."""
+    return isinstance(obj, dict) and (obj.get("kind") == "light"
+                                      or obj.get("shape") == "light")
+
+
+def light_objects(scene):
+    """Every light object in the scene, in scene order — the order
+    they shade in. Hidden lights are included; visibility is the
+    caller's call (shadow_light skips them, a list shows them)."""
+    return [obj for obj in (scene or {}).get("objects", [])
+            if _is_light(obj)]
+
+
+def geometry_objects(scene):
+    """Every geometry object in the scene, in scene order: kind
+    "object" (or no kind, the v1 default) and not a light. Emitters
+    are not geometry either, the same rule the exporters use."""
+    return [obj for obj in (scene or {}).get("objects", [])
+            if isinstance(obj, dict) and not _is_light(obj)
+            and obj.get("kind", "object") == "object"]
+
+
+def shadow_light(scene):
+    """The light the one shadow map follows: the first visible light
+    with shadow on, else the first visible light, else None. Scene
+    order decides, so the migrated Key (shadow on, first) keeps the
+    shadow an old scene always had, and a light added later never
+    steals it by existing."""
+    visible = [obj for obj in light_objects(scene)
+               if obj.get("visible", True) is not False]
+    for obj in visible:
+        light = obj.get("light")
+        if isinstance(light, dict) and light.get("shadow") is True:
+            return obj
+    return visible[0] if visible else None
+
+
+def light_direction(obj_or_rotation):
+    """The unit direction a light shines: its rotated local -Z, as
+    a tuple. Takes a light object (its "rotation" is read) or a
+    rotation [rx, ry, rz] in degrees directly. Pure: the rotation
+    goes through geometry.compose_matrix / apply_matrix, the same
+    Rz * Ry * Rx convention every object transform uses, with no
+    position or scale — a scaled light still aims where it is
+    rotated. Rotation [0, 0, 0] is (0, 0, -1), straight down; a
+    missing or malformed rotation means that same straight down."""
+    if isinstance(obj_or_rotation, dict):
+        rotation = obj_or_rotation.get("rotation")
+    else:
+        rotation = obj_or_rotation
+    matrix = compose_matrix([0.0, 0.0, 0.0],
+                            _vector3(rotation, [0.0, 0.0, 0.0]),
+                            [1.0, 1.0, 1.0])
+    x, y, z = apply_matrix(matrix, (0.0, 0.0, -1.0))
+    length = math.sqrt(x * x + y * y + z * z)
+    if length < 1e-12:
+        return (0.0, 0.0, -1.0)
+    return (x / length, y / length, z / length)
+
+
 def default_lights():
+    """The legacy four entries a fresh scene starts from: key, fill,
+    and rim (which new_scene migrates into light objects) plus the
+    ambient entry (which stays in scene["lights"]). Kept in the old
+    shape so the starting values have one source and the migration
+    is the same code path an old file takes."""
     return [
         {"name": "Key", "kind": "key", "position": [-300.0, -300.0, 400.0],
          "color": "#ffffff", "intensity": 0.9},
@@ -536,20 +774,133 @@ def default_lights():
     ]
 
 
+def _normalize_ambient(raw):
+    """The sole scene["lights"] entry, normalized field by field: a
+    stored name / position / color / intensity survives exactly, a
+    missing or malformed one takes the value the old viewport
+    shaded with anyway (white at 0.35), so no scene changes look
+    by being normalized."""
+    if not isinstance(raw, dict):
+        raw = {}
+    name = raw.get("name")
+    return {
+        "name": name if isinstance(name, str) and name else "Ambient",
+        "kind": "ambient",
+        "position": _vector3(raw.get("position"), [0.0, 0.0, 0.0]),
+        "color": _light_color(raw.get("color")),
+        "intensity": _finite_number(raw.get("intensity"), 0.35, 0.0),
+    }
+
+
+def _migrated_light(slot, entry, used_ids):
+    """One old key/fill/rim entry as a point light object: the exact
+    stored name, position, color, and intensity, falloff 0 and
+    radius 0 (distance never dimmed the old slots, so falloff 0 is
+    what keeps an old scene shading exactly as before), and shadow
+    on for the key only (the old shadow map followed the key).
+    Missing fields take the old viewport's own fallbacks (white,
+    0.8, the origin), never the slot's fresh-scene values — a file
+    that omitted a position shaded from the origin. The id is the
+    stable readable "light-key" / "light-fill" / "light-rim", with
+    a -2, -3, ... suffix only when an object already owns it, so
+    loading the same file twice gives the same ids."""
+    obj = new_light("point", name=entry.get("name")
+                    if isinstance(entry.get("name"), str)
+                    and entry.get("name") else slot.capitalize(),
+                    position=_vector3(entry.get("position"),
+                                      [0.0, 0.0, 0.0]),
+                    params={
+                        "color": _light_color(entry.get("color")),
+                        "intensity": _finite_number(
+                            entry.get("intensity"), 0.8, 0.0),
+                        "falloff": 0.0,
+                        "radius": 0.0,
+                        "shadow": slot == "key",
+                    })
+    candidate = f"light-{slot}"
+    n = 2
+    while candidate in used_ids:
+        candidate = f"light-{slot}-{n}"
+        n += 1
+    obj["id"] = candidate
+    used_ids.add(candidate)
+    return obj
+
+
+def _migrate_legacy_lights(entries, objects):
+    """Append one point light object per old slot present in
+    `entries`, in key/fill/rim shading order whatever order the
+    file stored them in, and return the normalized ambient entry.
+    A slot the file does not carry stays missing — an old scene lit
+    by a key alone stays lit by a key alone. A slot stored twice
+    keeps the LAST entry, the one the old viewport shaded with (its
+    slot dict was overwritten in list order), so a duplicate never
+    doubles the light. Entries of any other kind are dropped: the
+    old viewport ignored them too."""
+    slots = {}
+    ambient = None
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("kind") in _LEGACY_LIGHT_SLOTS:
+            slots[entry["kind"]] = entry
+        elif entry.get("kind") == "ambient":
+            ambient = entry
+    used_ids = {obj.get("id") for obj in objects
+                if isinstance(obj, dict)}
+    for slot in _LEGACY_LIGHT_SLOTS:
+        if slot in slots:
+            objects.append(_migrated_light(slot, slots[slot], used_ids))
+    return _normalize_ambient(ambient)
+
+
 def new_scene(name="Untitled"):
+    # A fresh scene starts with the same three lights it always had,
+    # as light objects (C3) through the same migration an old file
+    # takes, plus the ambient entry in scene["lights"].
+    objects = []
+    ambient = _migrate_legacy_lights(default_lights(), objects)
     return {
         "name": name,
         "version": 2,
-        "objects": [],
+        "objects": objects,
         "cameras": [],
-        "lights": default_lights(),
+        "lights": [ambient],
         "world": default_world(),
         "animation": {"fps": 24, "end_frame": 48, "keys": {}},
     }
 
 
+def _normalize_light_object(raw):
+    """One stored light object, whole (C3): kind and shape forced to
+    "light", params {}, the "light" dict normalized with defaults,
+    and no mesh or emitter keys whatever the file carried — a light
+    is never geometry, so nothing geometry-shaped may ride along
+    and get tessellated, exported, or collided with later. The
+    normal object fields survive: id, name, position, rotation,
+    scale, visible (a missing key means visible), and a material
+    (kept only so object-shaped code never trips). Cast/receive
+    shadow stay False: a light has no surface."""
+    params = default_light_params(raw.get("light"))
+    obj = new_light(params["type"], name=raw.get("name"),
+                    position=raw.get("position"),
+                    rotation=raw.get("rotation"), params=params)
+    obj["id"] = str(raw.get("id") or obj["id"])
+    obj["scale"] = _vector3(raw.get("scale"), [1.0, 1.0, 1.0])
+    if isinstance(raw.get("visible"), bool):
+        obj["visible"] = raw["visible"]
+    if isinstance(raw.get("material"), dict):
+        try:
+            obj["material"] = default_material(raw["material"])
+        except (TypeError, ValueError, OverflowError):
+            pass  # a light needs no material; keep the plain default
+    return obj
+
+
 def normalize_object(raw):
     """Fill defaults for one object dict loaded from disk."""
+    if _is_light(raw):
+        return _normalize_light_object(raw)
     shape = raw.get("shape", "box")
     obj = new_object(shape, name=raw.get("name"),
                      position=raw.get("position"),
@@ -640,9 +991,37 @@ def normalize_scene(raw):
             cams.append({"name": str(cam["name"]),
                          "position": pos, "look_at": look})
     scene["cameras"] = cams
+    # Lights (C3): real lights are objects; scene["lights"] keeps
+    # the ambient entry alone. Three file shapes land here:
+    #   * light objects already present — they are the lights, so
+    #     any legacy key/fill/rim entries still in the file are NOT
+    #     migrated again (that would duplicate every light on each
+    #     save/load round-trip); only the ambient entry is read,
+    #     normalized, and a missing one takes the default ambient.
+    #   * no light objects, a non-empty legacy list — the slots the
+    #     file carries migrate into point light objects in
+    #     key/fill/rim order, a missing slot stays missing, and the
+    #     ambient entry (or its default) is what remains. This is
+    #     also what makes deleting every light stick: the saved
+    #     file carries the ambient entry alone, so nothing
+    #     migrates back.
+    #   * no light objects, lights missing / empty / not a list —
+    #     the defaults, exactly as before C3, migrated the same way.
     lights = raw.get("lights")
-    if isinstance(lights, list) and lights:
-        scene["lights"] = lights
+    if any(_is_light(obj) for obj in scene["objects"]):
+        entries = lights if isinstance(lights, list) else []
+        ambient = None
+        for entry in entries:
+            if isinstance(entry, dict) \
+                    and entry.get("kind") == "ambient":
+                ambient = entry
+        scene["lights"] = [_normalize_ambient(ambient)]
+    elif isinstance(lights, list) and lights:
+        scene["lights"] = [_migrate_legacy_lights(lights,
+                                                  scene["objects"])]
+    else:
+        scene["lights"] = [_migrate_legacy_lights(default_lights(),
+                                                  scene["objects"])]
     anim = raw.get("animation")
     if isinstance(anim, dict):
         try:
@@ -698,11 +1077,16 @@ def total_triangles(scene, base_path=None, mesh_counts=None):
     mesh_counts maps object id -> count when the caller already has
     the assets loaded (the viewport cache); otherwise, with
     base_path, the count is read from the asset file. Without either
-    source a mesh counts 0 — never a tessellated guess."""
+    source a mesh counts 0 — never a tessellated guess. Light
+    objects (C3) count nothing: they have no geometry, and their
+    shape must never reach the tessellator (an unknown shape there
+    is a box)."""
     from .geometry import tessellate
     from .meshfile import read_counts
     total = 0
     for obj in scene["objects"]:
+        if _is_light(obj):
+            continue
         if obj.get("shape") == "mesh":
             if isinstance(obj.get("mesh_data"), dict):
                 indices = obj["mesh_data"].get("indices")

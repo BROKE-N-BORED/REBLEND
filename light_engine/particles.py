@@ -1277,9 +1277,16 @@ def evaluate_scene_emitters(scene, frame):
         target_key = None
         attract = (params or {}).get("attract")
         if isinstance(attract, dict) and attract.get("target"):
+            # A light (C3) is not geometry, so it is never an
+            # attract target: a target id naming one leaves the
+            # attraction inactive, exactly like a deleted target.
+            # Collision needs no such guard — it is the floor plane
+            # alone, no object ever collides.
             target = next(
                 (o for o in objects
-                 if o.get("id") == attract["target"]), None)
+                 if o.get("id") == attract["target"]
+                 and o.get("kind") != "light"
+                 and o.get("shape") != "light"), None)
             if target is not None:
                 def target_at(target_frame, _target=target,
                               _scene=scene):

@@ -48,7 +48,8 @@ run "A2 headless" \
   test_light_engine.MeshEditTests test_light_engine.ShadingModeTests \
   test_light_engine.MeshConstructionTests \
   test_light_engine.MeshPrecisionTests \
-  test_light_engine.ImageMapTests
+  test_light_engine.ImageMapTests \
+  test_light_engine.LightObjectTests
 run "B2 headless" \
   test_light_engine.ObjImportTests test_light_engine.GlbImportTests \
   test_light_engine.ObjExportTests test_light_engine.GlbExportTests \
@@ -180,6 +181,16 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
     test_light_engine.QtTextureCacheTests.test_procedural_cache_sizes_overrides_and_identity \
     test_light_engine.QtTextureCacheTests.test_textured_glb_window_import_save_and_reload \
     test_light_engine.QtTextureCacheTests.test_dialog_cache_stats_and_clear_button
+  run "C38a QtLightObject first 4" \
+    test_light_engine.QtLightObjectTests.test_gui_add_types_controls_undo_and_no_ops \
+    test_light_engine.QtLightObjectTests.test_gui_duplicate_delete_animation_and_undo \
+    test_light_engine.QtLightObjectTests.test_sun_two_points_and_spot_pixels \
+    test_light_engine.QtLightObjectTests.test_every_one_of_many_lights_contributes
+  run "C38b QtLightObject remaining 4" \
+    test_light_engine.QtLightObjectTests.test_falloff_radius_and_spot_cone_pixels \
+    test_light_engine.QtLightObjectTests.test_icons_pick_gizmo_drag_and_clean_render \
+    test_light_engine.QtLightObjectTests.test_zero_hidden_measured_cost_and_card_failure \
+    test_light_engine.QtLightObjectTests.test_one_shadow_map_designated_then_fallback
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

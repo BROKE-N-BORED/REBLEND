@@ -464,12 +464,103 @@ def wear_rows_for(style):
     return tuple(WEAR_UI[key] for key in wear_for_style(style))
 
 
+# Lights (C3): the inspector's Light section, as data. Kept in
+# their own tables, not FIELD_HELP, the same way the emitter
+# editor keeps its help apart: these lines only exist while a
+# light is selected, so they are contextual help, not fields
+# every object carries. Same rules as the rest: plain words,
+# ends with a period, no em-dash, no bare "&".
+LIGHT_TYPE_DISPLAY = (
+    ("sun", "Sun"),
+    ("point", "Point"),
+    ("spot", "Spot"),
+)
+
+LIGHT_HELP = {
+    "type": "A sun shines one way everywhere, a point shines "
+            "every way from one spot, and a spot shines in a cone.",
+    "color": "The color of the light.",
+    "intensity": "How bright the light is. 0 is off, and there "
+                 "is no top end.",
+    "falloff": "How fast the light fades with distance. 0 never "
+               "fades, 2 fades the way real light does, and more "
+               "fades faster. A sun has no distance, so this "
+               "does not apply to one.",
+    "radius": "How big the light itself is, in centimeters. "
+              "0 is a hard point, and bigger softens it.",
+    "spot_angle": "How wide the whole cone opens, in degrees. "
+                  "0 is a closed cone and 180 is a half ball.",
+    "spot_blend": "How much of the cone edge fades instead of "
+                  "cutting. 0 is a hard edge, 1 fades all the way.",
+    # C3 has no shadow picker (that is C5). This line only says
+    # what the one shadow map already does.
+    "shadow": "One light makes the shadows for now: the Key "
+              "light an older scene came with, or another "
+              "designated light. If no designated light is "
+              "visible, the first visible light makes them. "
+              "There is no shadow picker yet.",
+    "direction": "Rotation above aims this light. At zero "
+                 "rotation it shines straight down, along its "
+                 "local minus Z.",
+    "direction_point": "A point light shines every way, so "
+                       "rotation does not change where its "
+                       "light goes. Move its position instead.",
+}
+
+# One row per light number, in the order the section shows them:
+# the stored key it edits, its plain-words label, the types it
+# applies to, and the spin range + step + decimals + suffix.
+# The ranges are the mathematical ones only, the same rule the
+# scene keeps: intensity, falloff, and radius are 0 and up with
+# no ceiling worth naming (Qt needs a finite end on a spin box,
+# so they get a billion), the cone is a full angle of 0 to 180
+# degrees, and the blend is a share of the cone, 0 to 1. How
+# bright a light may be is the user's call, not a cap here. A
+# row that does not apply to the picked type stays visible but
+# disabled, so the layout never jumps, and its stored number
+# is kept for when the type comes back.
+LIGHT_UI = (
+    {"key": "intensity", "label": "Intensity",
+     "types": ("sun", "point", "spot"),
+     "low": 0.0, "high": 1000000000.0, "step": 0.1,
+     "decimals": 3, "suffix": "", "help": "intensity"},
+    {"key": "falloff", "label": "Falloff",
+     "types": ("point", "spot"),
+     "low": 0.0, "high": 1000000000.0, "step": 0.1,
+     "decimals": 3, "suffix": "", "help": "falloff"},
+    {"key": "radius", "label": "Radius",
+     "types": ("sun", "point", "spot"),
+     "low": 0.0, "high": 1000000000.0, "step": 1.0,
+     "decimals": 1, "suffix": " cm", "help": "radius"},
+    {"key": "spot_angle", "label": "Spot angle",
+     "types": ("spot",),
+     "low": 0.0, "high": 180.0, "step": 1.0,
+     "decimals": 1, "suffix": " degrees", "help": "spot_angle"},
+    {"key": "spot_blend", "label": "Spot blend",
+     "types": ("spot",),
+     "low": 0.0, "high": 1.0, "step": 0.05,
+     "decimals": 3, "suffix": "", "help": "spot_blend"},
+)
+
+
+def _is_light(obj):
+    """Whether the Light section applies to an object (C3): a
+    light object, by kind or by shape, the same tolerant rule
+    the scene uses, so a hand-edited file that lost one of the
+    two still shows its light controls and never a material.
+    None (no selection) is never a light."""
+    return isinstance(obj, dict) and (obj.get("kind") == "light"
+                                      or obj.get("shape") == "light")
+
+
 def _physics_enabled(obj):
     """Whether the Physics section applies to an object (UI1): the
     object carries a physics dict with enabled true. Nothing sets
     that yet — T20 owns the physics controls that land in the
-    section. None (no selection) is never physics-enabled."""
-    if not isinstance(obj, dict):
+    section. None (no selection) is never physics-enabled, and
+    neither is a light (C3): it has no body to simulate, whatever
+    a hand-edited file says."""
+    if not isinstance(obj, dict) or _is_light(obj):
         return False
     physics = obj.get("physics")
     return isinstance(physics, dict) and bool(physics.get("enabled", False))

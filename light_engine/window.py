@@ -28,15 +28,19 @@ from .pack_api import PackManager
 from . import video as video_mod
 from .geometry import (apply_matrix, compose_matrix, mat_inverse,
                        mat_mul, tessellate, tessellate_indexed)
-from .inspector_data import FIELD_HELP, _physics_enabled
+from .inspector_data import (FIELD_HELP, LIGHT_HELP,
+                             LIGHT_TYPE_DISPLAY, LIGHT_UI, _is_light,
+                             _physics_enabled)
 from .inspector_data import layout_rows_for, param_knobs_for
 from .inspector_data import wear_rows_for
 from .scene import (EMITTER_COLLIDE, EMITTER_PRESETS, EMITTER_SHAPES,
-                    MATERIAL_PRESETS, default_smooth_shading,
-                    find_object, load_scene, material_preset_for,
-                    new_emitter, new_object, new_scene,
-                    resolve_material_style, save_scene, scene_copy,
-                    total_triangles)
+                    MATERIAL_PRESETS, default_light_params,
+                    default_smooth_shading,
+                    find_object, geometry_objects, light_objects,
+                    load_scene,
+                    material_preset_for, new_emitter, new_light,
+                    new_object, new_scene, resolve_material_style,
+                    save_scene, scene_copy, total_triangles)
 from .textures import (FAMILIES, LAYOUT_DISPLAY, STYLES,
                        count_to_spacing, default_layout,
                        layouts_for_style, merged_layout_size,
@@ -1131,6 +1135,13 @@ class MainWindow(QtWidgets.QMainWindow):
         # script count it to prove the moment is one-shot.
         self._video_done_count = 0
         self._refreshing = False
+        # C3: whether the measured light cost has already been
+        # said in the status bar for this heavy stretch. The cost
+        # is re-read on every measured paint, and a warning that
+        # repeated itself each time would bury every other
+        # message; it says so once when the lights turn heavy
+        # and arms again when they stop being heavy.
+        self._light_cost_warned = False
         # The emitter editor window (UI2); None until first opened,
         # then one shared instance, re-targeted per emitter.
         self._emitter_editor = None
@@ -1453,6 +1464,36 @@ class MainWindow(QtWidgets.QMainWindow):
         self._add_emitter_btn = QtWidgets.QPushButton("Emitter")
         self._add_emitter_btn.clicked.connect(self._add_emitter)
         grid.addWidget(self._add_emitter_btn, 3, 0)
+        # Lights (C3): one menu button in the grid cell beside
+        # Emitter, so the pane asks for no more height or width
+        # than it already did and the outliner keeps every row
+        # it had on a 1366x768 screen. The three types are the
+        # menu; nothing is picked by default.
+        self._add_light_menu = QtWidgets.QMenu(self)
+        self._add_light_menu.setToolTipsVisible(True)
+        self._add_light_actions = {}
+        for light_type, label in LIGHT_TYPE_DISPLAY:
+            action = QtGui.QAction(label, self)
+            action.setData(light_type)
+            action.setToolTip({
+                "sun": "Add a sun. It shines one way everywhere, "
+                       "and rotation aims it.",
+                "point": "Add a point light. It shines every way "
+                         "from one spot.",
+                "spot": "Add a spot light. It shines in a cone, "
+                        "and rotation aims it.",
+            }[light_type])
+            action.triggered.connect(
+                lambda _checked=False, t=light_type: self._add_light(t))
+            self._add_light_actions[light_type] = action
+            self._add_light_menu.addAction(action)
+        self._add_light_btn = QtWidgets.QPushButton("Light")
+        self._add_light_btn.setToolTip(
+            "Add a sun, point, or spot light. It lands in the "
+            "object list, selected, with its controls in the "
+            "inspector.")
+        self._add_light_btn.setMenu(self._add_light_menu)
+        grid.addWidget(self._add_light_btn, 3, 1)
         layout.addLayout(grid)
         row = QtWidgets.QHBoxLayout()
         dup_btn = QtWidgets.QPushButton("Duplicate")
@@ -1934,9 +1975,10 @@ class MainWindow(QtWidgets.QMainWindow):
         # section is gone (R2): the wheel is the material editor,
         # and the inspector keeps only a one-line summary plus an
         # "Edit material" button that opens it. Just-in-time
-        # sections (entry 004): Emitter (emitter objects only),
-        # Physics (objects with physics enabled — nothing yet, T20
-        # fills it).
+        # sections (entry 004): Light (light objects only, C3,
+        # under the transform that aims one), Emitter (emitter
+        # objects only), Physics (objects with physics enabled,
+        # nothing yet, T20 fills it).
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
@@ -1958,6 +2000,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._section_conditions = {}
         self._build_object_section(layout)
         self._build_transform_section(layout)
+        self._build_light_section(layout)
         self._build_material_summary(layout)
         self._build_emitter_section(layout)
         self._build_physics_section(layout)
@@ -2012,6 +2055,84 @@ class MainWindow(QtWidgets.QMainWindow):
                 row.addWidget(spin)
             body.addLayout(row)
             body.addWidget(self._help(group))
+
+    def _build_light_section(self, layout):
+        # Just-in-time (C3, entry 004): only light objects have
+        # one, under the Transform section because rotation is
+        # what aims a sun or a spot. The rows are data
+        # (inspector_data.LIGHT_UI), so the labels, ranges, and
+        # which type each number applies to live in one place.
+        # A row that does not apply to the picked type stays
+        # visible but disabled, the emitter editor's rule, so
+        # the layout never jumps and the stored number is still
+        # there to read. The pane scrolls, so the section costs
+        # the window no height on a 1366x768 screen.
+        section = CollapsibleSection("Light")
+        self._sections["light"] = section
+        self._section_conditions["light"] = _is_light
+        layout.addWidget(section)
+        body = section.body_layout
+        body.addWidget(QtWidgets.QLabel("Type"))
+        self._light_type_combo = QtWidgets.QComboBox()
+        for light_type, label in LIGHT_TYPE_DISPLAY:
+            self._light_type_combo.addItem(label, light_type)
+        self._light_type_combo.currentIndexChanged.connect(
+            self._on_light_type_changed)
+        body.addWidget(self._light_type_combo)
+        body.addWidget(_help_label(LIGHT_HELP["type"]))
+        # Where the light goes, in plain words, following the
+        # type: a sun or a spot is aimed by rotation, a point
+        # shines every way. Filled on every refresh.
+        self._light_direction_label = _help_label("")
+        body.addWidget(self._light_direction_label)
+        body.addWidget(QtWidgets.QLabel("Color"))
+        row = QtWidgets.QHBoxLayout()
+        self._light_color_swatch = QtWidgets.QLabel("      ")
+        row.addWidget(self._light_color_swatch)
+        self._light_color_btn = QtWidgets.QPushButton("Pick color\u2026")
+        self._light_color_btn.setToolTip("Pick the color of the light.")
+        self._light_color_btn.clicked.connect(self._pick_light_color)
+        row.addWidget(self._light_color_btn, 1)
+        body.addLayout(row)
+        body.addWidget(_help_label(LIGHT_HELP["color"]))
+        self._light_spins = {}
+        self._light_rows = {}
+        for entry in LIGHT_UI:
+            key = entry["key"]
+            label = QtWidgets.QLabel(entry["label"])
+            body.addWidget(label)
+            spin = QtWidgets.QDoubleSpinBox()
+            spin.setRange(entry["low"], entry["high"])
+            spin.setDecimals(entry["decimals"])
+            spin.setSingleStep(entry["step"])
+            if entry["suffix"]:
+                spin.setSuffix(entry["suffix"])
+            # The finite end a Qt spin needs is a billion, and a
+            # spin that asked for the width of that number would
+            # push the inspector past its pane (no horizontal
+            # scrollbar). The box takes the pane's width and
+            # scrolls its own text, like every other field.
+            spin.setMinimumWidth(80)
+            spin.valueChanged.connect(
+                lambda _v, k=key: self._on_light_spin_changed(k))
+            spin.editingFinished.connect(self._commit_live_edit)
+            self._light_spins[key] = spin
+            body.addWidget(spin)
+            help_label = _help_label(LIGHT_HELP[entry["help"]])
+            body.addWidget(help_label)
+            self._light_rows[key] = (label, spin, help_label)
+        # No shadow picker in C3 (C5 owns choosing one): this
+        # plain line only says what the one shadow map does.
+        self._light_shadow_label = _help_label(LIGHT_HELP["shadow"])
+        body.addWidget(self._light_shadow_label)
+        # The measured light cost (C3), when the viewport can
+        # say what the lights really cost on this machine. A
+        # measurement, never a cap: hidden while there is
+        # nothing measured to say.
+        self._light_cost_label = QtWidgets.QLabel("")
+        self._light_cost_label.setWordWrap(True)
+        self._light_cost_label.setVisible(False)
+        body.addWidget(self._light_cost_label)
 
     def _build_material_summary(self, layout):
         # R2: the inspector's Material section is gone — the wheel
@@ -2230,6 +2351,52 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             editor.refresh()
 
+    # -- lights (C3): reading one ------------------------------------
+    @staticmethod
+    def _light_params(obj):
+        """One light's whole parameter set, read through the
+        scene's own normalizing, so a missing or partial dict in
+        a hand-edited file still shows real numbers. A copy:
+        reading a light never writes one."""
+        return default_light_params(
+            obj.get("light") if isinstance(obj, dict) else None)
+
+    @classmethod
+    def _stored_light_params(cls, obj):
+        """The light dict an edit writes into: the whole set,
+        stored, so an edit on a partial dict leaves a whole one
+        behind. Call only after undo is armed or pushed, so the
+        snapshot holds the file as it was."""
+        obj["light"] = cls._light_params(obj)
+        return obj["light"]
+
+    def _selected_light(self):
+        """The selected object when it is a light, else None."""
+        obj = find_object(self.scene, self.selected_id) \
+            if self.selected_id else None
+        return obj if _is_light(obj) else None
+
+    def _material_target(self):
+        """The selected object when a material edit may touch it,
+        else None. A light has no material, no mesh, and no
+        surface for a shadow to fall on, so every material,
+        shading, and shadow-flag handler reads its target
+        through here: a disabled control, a dial drag, or a
+        direct call can never write a material onto a light."""
+        obj = find_object(self.scene, self.selected_id) \
+            if self.selected_id else None
+        return None if _is_light(obj) else obj
+
+    @classmethod
+    def _outliner_text(cls, obj):
+        """One object list row. A light names its type, because
+        its shape alone says nothing a person can use; every
+        other object keeps the row it always had."""
+        if _is_light(obj):
+            light_type = cls._light_params(obj)["type"]
+            return f"{obj['name']} ({light_type} light)"
+        return f"{obj['name']} ({obj['shape']})"
+
     def _refresh_outliner(self):
         # Update items in place (U28): a clear + rebuild resets the
         # scroll position and drops the selection, so an edit in a
@@ -2242,7 +2409,7 @@ class MainWindow(QtWidgets.QMainWindow):
         scroll = self._outliner.verticalScrollBar().value()
         objects = self.scene["objects"]
         for i, obj in enumerate(objects):
-            text = f"{obj['name']} ({obj['shape']})"
+            text = self._outliner_text(obj)
             if i < self._outliner.count():
                 item = self._outliner.item(i)
                 if item.data(QtCore.Qt.UserRole) != obj["id"]:
@@ -2290,13 +2457,21 @@ class MainWindow(QtWidgets.QMainWindow):
             spin.setEnabled(enabled)
         # R2: the material lives on the wheel now. The inspector
         # keeps only the summary + the button that opens the
-        # wheel, enabled with a selection.
-        self._edit_material_btn.setEnabled(enabled)
-        self._cast_check.setEnabled(enabled)
-        self._receive_check.setEnabled(enabled)
+        # wheel, enabled with a selection. C3: a light has no
+        # material, no mesh to edit, and no surface to throw or
+        # catch a shadow with, so those controls go quiet for
+        # one instead of pretending to work. Its name and its
+        # whole transform stay live: rotation aims it, and the
+        # timeline keys it like anything else.
+        light = _is_light(obj)
+        self._edit_material_btn.setEnabled(enabled and not light)
+        self._cast_check.setEnabled(enabled and not light)
+        self._receive_check.setEnabled(enabled and not light)
+        self._mode_buttons["edit"].setEnabled(not light)
         # Just-in-time sections (UI1, entry 004): a section shows
-        # only where its condition holds — Emitter for emitter
-        # objects, Physics for physics-enabled objects.
+        # only where its condition holds. Light for light
+        # objects, Emitter for emitter objects, Physics for
+        # physics-enabled objects.
         for name, condition in self._section_conditions.items():
             self._sections[name].setVisible(condition(obj))
         if obj is None:
@@ -2313,21 +2488,33 @@ class MainWindow(QtWidgets.QMainWindow):
             for i, axis in enumerate(("x", "y", "z")):
                 self._spins[(group, axis)].setValue(obj[group][i])
         mat = obj.get("material", {})
-        # The summary (R2): the style's plain-words name + its
-        # base color. "none" is a plain color, not a style.
-        style = resolve_material_style(mat)
-        entry = STYLES.get(style)
-        self._material_name.setText(
-            entry["display"] if entry is not None else "Plain color")
-        color = mat.get("base_color", "#b0b0b0")
+        if light:
+            # The plain default material a light carries so
+            # object-shaped code never trips is not a look the
+            # user picked, so the summary says what is true and
+            # the swatch shows the light's own color.
+            self._material_name.setText("No material")
+            color = self._light_params(obj)["color"]
+        else:
+            # The summary (R2): the style's plain-words name + its
+            # base color. "none" is a plain color, not a style.
+            style = resolve_material_style(mat)
+            entry = STYLES.get(style)
+            self._material_name.setText(
+                entry["display"] if entry is not None else "Plain color")
+            color = mat.get("base_color", "#b0b0b0")
         self._material_swatch.setStyleSheet(f"background: {color};")
         # The wheel follows the selection (R2): a selection
         # change, an undo, or an open rebuilds its pages from
         # the stored material, so they never show another
         # object's values. A no-op while the wheel is closed.
         self._sync_wheel()
-        self._cast_check.setChecked(bool(obj.get("cast_shadow", True)))
-        self._receive_check.setChecked(bool(obj.get("receive_shadow", True)))
+        self._cast_check.setChecked(
+            bool(obj.get("cast_shadow", True)) and not light)
+        self._receive_check.setChecked(
+            bool(obj.get("receive_shadow", True)) and not light)
+        if light:
+            self._refresh_light_inspector(obj)
         if obj.get("kind") == "emitter":
             # Emitter facts (UI1): read-only, refreshed with the
             # selection. The values come from the validated T16
@@ -2340,12 +2527,129 @@ class MainWindow(QtWidgets.QMainWindow):
                 f"Shape: {params.get('shape', 'point')}")
         self._refreshing = False
 
+    def _refresh_light_inspector(self, obj):
+        """Fill the Light section from one light (C3). Called
+        inside _refresh_inspector, with _refreshing already on,
+        so writing the controls can never feed back into an
+        edit. A number that does not apply to the type stays
+        visible but disabled, with its stored value showing."""
+        params = self._light_params(obj)
+        light_type = params["type"]
+        index = self._light_type_combo.findData(light_type)
+        if index >= 0:
+            self._light_type_combo.setCurrentIndex(index)
+        self._light_direction_label.setText(
+            LIGHT_HELP["direction_point"] if light_type == "point"
+            else LIGHT_HELP["direction"])
+        self._light_color_swatch.setStyleSheet(
+            f"background: {params['color']};")
+        for entry in LIGHT_UI:
+            key = entry["key"]
+            self._light_spins[key].setValue(float(params[key]))
+            applies = light_type in entry["types"]
+            for widget in self._light_rows[key]:
+                widget.setEnabled(applies)
+        self._refresh_light_cost()
+
+    def _light_cost(self):
+        """(plain words, heavy) for what the lights measured on
+        this machine, or ("", False) while the viewport cannot
+        say. Read through getattr, because the measurement is
+        the viewport's to offer: no method, no measurement yet,
+        or a measurement that cannot be read all mean the label
+        simply stays hidden. A measurement, never a cap, and
+        never a number invented here: the words or the numbers
+        come from the viewport, and this only puts them in a
+        sentence."""
+        info_fn = getattr(self._viewport, "light_cost_info", None)
+        if not callable(info_fn):
+            return "", False
+        try:
+            info = info_fn()
+        except Exception:
+            return "", False
+        if not info:
+            return "", False
+        if isinstance(info, str):
+            text = info.strip()
+            return text, ("heavy" in text.lower()
+                          or "slow" in text.lower())
+        if not isinstance(info, dict):
+            return "", False
+        heavy = any(bool(info.get(key)) for key in
+                    ("heavy", "is_heavy", "over_budget", "slow"))
+        if isinstance(info.get("warning"), bool):
+            heavy = heavy or info["warning"]
+        for key in ("warning", "message", "text", "label", "status"):
+            words = info.get(key)
+            if isinstance(words, str) and words.strip():
+                return words.strip(), heavy or key == "warning"
+        def number(keys):
+            for key in keys:
+                value = info.get(key)
+                if isinstance(value, (int, float)) \
+                        and not isinstance(value, bool) \
+                        and math.isfinite(value):
+                    return float(value)
+            return None
+        count = number(("count", "lights", "light_count",
+                        "visible_lights", "active_lights"))
+        if "last_frame_ms" in info:
+            # The viewport's own measurement (C3): the last
+            # shaded frame whole, never the lights alone, and
+            # only while it was measured with the lights that
+            # are on now. A stale frame says nothing here.
+            ms = number(("last_frame_ms",))
+            measured = number(("measured_count",))
+            if ms is None or not count or measured != count:
+                return "", False
+            noun = "light" if int(count) == 1 else "lights"
+            return (f"{int(count)} {noun} on; the last shaded "
+                    f"frame took {ms:.1f} ms."), heavy
+        ms = number(("light_ms", "cost_ms", "ms", "frame_ms",
+                     "average_ms", "avg_ms", "milliseconds"))
+        if ms is None:
+            if heavy:
+                return ("The lights are heavy on this machine, "
+                        "but nothing is blocked."), True
+            return "", False
+        subject = (f"{int(count)} lights" if count is not None
+                   else "The lights")
+        text = f"{subject} measured at {ms:.1f} ms a frame."
+        if heavy:
+            text += (" That is heavy on this machine, but "
+                     "nothing is blocked.")
+        return text, heavy
+
+    def _refresh_light_cost(self):
+        """Show the measured light cost in the Light section,
+        and say it in the status bar once when the lights turn
+        heavy. Nothing is ever refused for it: the same rule
+        the triangle budget keeps."""
+        if not hasattr(self, "_light_cost_label"):
+            return
+        text, heavy = self._light_cost()
+        self._light_cost_label.setText(text)
+        self._light_cost_label.setVisible(bool(text))
+        self._light_cost_label.setStyleSheet(
+            "color: #d8a020;" if heavy
+            else f"color: {style_mod.MUTED};")
+        if heavy and text and not self._light_cost_warned:
+            self._light_cost_warned = True
+            self.statusBar().showMessage(text)
+        elif not heavy:
+            self._light_cost_warned = False
+
     # -- wheel (R2): model, sync, dial binding ----------------------
     def _wheel_material(self):
         """(object, material dict) for the selection; (None, {})
-        with no selection."""
-        obj = find_object(self.scene, self.selected_id) \
-            if self.selected_id else None
+        with no selection, and for a light (C3), which has no
+        material for the wheel or the image maps to edit. Every
+        material slice, the centre dial, and the maps dialog
+        read the selection through here, so they all go quiet
+        for a light at once, while the Depth page, which is app
+        state, stays live."""
+        obj = self._material_target()
         return obj, obj.get("material", {}) if obj is not None else {}
 
     def _wheel_material_value(self, key, default):
@@ -2355,6 +2659,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _wheel_breadcrumb(self):
         """The material path (PO7): family, style, layout — "Wood
         · Cathedral oak · Herringbone". A plain color has no path."""
+        if self._selected_light() is not None:
+            return "Light, no material"
         _obj, mat = self._wheel_material()
         style = resolve_material_style(mat)
         entry = STYLES.get(style)
@@ -2501,7 +2807,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 payload={"bind": binding}))
         detail_note = None
         if not detail_slices:
-            if obj is None:
+            if self._selected_light() is not None:
+                detail_note = ("Lights have no material. Their "
+                               "controls are in the inspector.")
+            elif obj is None:
                 detail_note = "Select an object first."
             elif style == "none":
                 detail_note = ("Pick a style first: a plain color "
@@ -2554,7 +2863,10 @@ class MainWindow(QtWidgets.QMainWindow):
         # Life: the wear knobs (PO5), Advanced-only.
         life_slices = []
         life_note = None
-        if obj is None:
+        if self._selected_light() is not None:
+            life_note = ("Lights have no material. Their "
+                         "controls are in the inspector.")
+        elif obj is None:
             life_note = "Select an object first."
         elif not advanced:
             life_note = ("Wear controls live in Advanced: turn on "
@@ -2619,8 +2931,13 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         # TX: image maps belong to a selected object, like every
         # material slice. No selection, no button.
+        material_obj = self._wheel_material()[0]
         self._wheel.image_maps_button.setEnabled(
-            self._wheel_material()[0] is not None)
+            material_obj is not None)
+        # C3: the centre dial edits a material knob, so it goes
+        # quiet with the slices when there is no material to
+        # edit, a light included.
+        self._wheel.dial.setEnabled(material_obj is not None)
         self._wheel_model = self._wheel_model_dict()
         # PKL: loaded packs append their declared slices.
         self._pack_manager.extend_wheel_model(self._wheel_model)
@@ -2676,7 +2993,8 @@ class MainWindow(QtWidgets.QMainWindow):
         binding's write path (the same handlers the inspector
         spins used), then refresh the wheel so the slice value
         texts and the preset's checked state follow live."""
-        if self._refreshing or self._wheel_param is None:
+        if self._refreshing or self._wheel_param is None \
+                or self._material_target() is None:
             return
         self._wheel_param["write"](value)
         self._sync_wheel()
@@ -2788,8 +3106,17 @@ class MainWindow(QtWidgets.QMainWindow):
         tris = total_triangles(
             self.scene,
             mesh_counts=self._viewport.mesh_triangle_counts())
-        self._tri_label.setText(f"{len(self.scene['objects'])} objects · "
+        # C3: lights are objects in the list and nothing in the
+        # triangle count, so the readout names them apart
+        # instead of letting one number mean two things. The
+        # object count is everything that is not a light, the
+        # count it always was before lights landed in the list.
+        lights = len(light_objects(self.scene))
+        objects = len(self.scene["objects"]) - lights
+        self._tri_label.setText(f"{objects} objects · "
+                                f"{lights} lights · "
                                 f"{tris:,} triangles")
+        self._refresh_light_cost()
         if tris > SOFT_TRI_BUDGET:
             self._budget_label.setText(
                 f"Over the {SOFT_TRI_BUDGET:,} soft budget. "
@@ -2803,6 +3130,9 @@ class MainWindow(QtWidgets.QMainWindow):
         # Live measurements (UI10): the viewport's rolling average,
         # display only. Nothing shows until enough paints are
         # measured — a half-formed number would mislead.
+        # C3: a measured paint is also when the light cost can
+        # have a new number, so the label follows the same beat.
+        self._refresh_light_cost()
         fps, avg_ms, _n = self._viewport.frame_stats()
         if fps is None:
             self._frame_stats_label.setVisible(False)
@@ -2961,6 +3291,11 @@ class MainWindow(QtWidgets.QMainWindow):
         editing = self._viewport.edit_mode
         self._mode_buttons["object"].setChecked(not editing)
         self._mode_buttons["edit"].setChecked(editing)
+        # C3: a light has no mesh elements, so Edit stays quiet
+        # for one here as well as in the inspector refresh. Tab
+        # still says why in plain words.
+        self._mode_buttons["edit"].setEnabled(
+            self._selected_light() is None)
         self._edit_row.setVisible(editing)
         self._build_row.setVisible(editing)
         mode = self._viewport.edit_element_mode
@@ -3022,6 +3357,11 @@ class MainWindow(QtWidgets.QMainWindow):
         never rewritten. Scene storage is what makes whole-scene
         undo, save, and export agree.
         """
+        if _is_light(obj):
+            self.statusBar().showMessage(
+                "Lights do not have mesh elements to edit. "
+                "Their controls are in the inspector")
+            return False
         if obj.get("kind") == "emitter":
             self.statusBar().showMessage(
                 "Emitters do not have mesh elements to edit")
@@ -3167,7 +3507,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.statusBar().showMessage("Enter Edit mode first")
             return None
         obj = find_object(self.scene, self._viewport.edit_object_id)
-        if obj is None or not isinstance(obj.get("mesh_data"), dict):
+        if obj is None or _is_light(obj) \
+                or not isinstance(obj.get("mesh_data"), dict):
             self.statusBar().showMessage("This mesh cannot be edited")
             return None
         return obj
@@ -3381,7 +3722,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
         Every other object is listed, emitters included: picking
         one that cannot join says why in plain words, which a
-        greyed-out name never does.
+        greyed-out name never does. Lights are the one exception
+        (C3): a light is not a thing standing in the scene to
+        join into a mesh, and every scene now carries some, so
+        listing them would bury the real targets under names
+        that can only ever be refused.
         """
         self._join_menu.clear()
         self._join_actions = {}
@@ -3392,7 +3737,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._join_menu.addAction(action)
             return
         others = [o for o in self.scene["objects"]
-                  if o["id"] != edit_id]
+                  if o["id"] != edit_id and not _is_light(o)]
         if not others:
             action = QtGui.QAction("No other object to join", self)
             action.setEnabled(False)
@@ -3433,6 +3778,9 @@ class MainWindow(QtWidgets.QMainWindow):
         otherwise changes it.
         """
         name = obj.get("name") or obj["id"]
+        if _is_light(obj):
+            return None, (f"{name} is a light, so it has no mesh "
+                          "to join. Nothing changed.")
         try:
             if isinstance(obj.get("mesh_data"), dict):
                 return self._checked_build_mesh(obj["mesh_data"]), None
@@ -3566,6 +3914,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if other is None or other["id"] == obj["id"]:
             self.statusBar().showMessage(
                 "Pick another object to join. Nothing changed.")
+            return False
+        if _is_light(obj) or _is_light(other):
+            self.statusBar().showMessage(
+                "Lights cannot be joined into a mesh. "
+                "Nothing changed.")
             return False
         if obj.get("kind") == "emitter" \
                 or other.get("kind") == "emitter":
@@ -4344,13 +4697,52 @@ class MainWindow(QtWidgets.QMainWindow):
         self._viewport.refresh()
         self.statusBar().showMessage(f"Added {emitter['name']}")
 
+    def _add_light(self, light_type):
+        """Add one light (C3), selected, as one undo step. The
+        scene owns what a new light starts as; the window only
+        names it the way the other Add buttons name theirs, and
+        keeps it from stealing the shadows: a light added to a
+        scene that already has lights starts with its shadow
+        off, whatever the new-light default is, so the one
+        shadow map stays where it was. C3 has no shadow picker;
+        C5 owns choosing one. The first light in a scene keeps the
+        default. Returns the light, or None for a type the menu
+        never offers."""
+        labels = dict(LIGHT_TYPE_DISPLAY)
+        if light_type not in labels:
+            return None
+        self._push_undo()
+        obj = new_light(
+            light_type,
+            name=f"{labels[light_type]} {len(self.scene['objects']) + 1}")
+        if light_objects(self.scene):
+            obj["light"]["shadow"] = False
+        self.scene["objects"].append(obj)
+        self._select(obj["id"])
+        self._refresh_counts()
+        self._viewport.refresh()
+        self.statusBar().showMessage(f"Added {obj['name']}")
+        return obj
+
     def _duplicate_selected(self):
         obj = find_object(self.scene, self.selected_id) if self.selected_id else None
         if obj is None:
             return
         self._push_undo()
         copy_obj = scene_copy(obj)
-        copy_obj["id"] = new_object(obj["shape"])["id"]
+        if _is_light(obj):
+            # C3: the copy is a whole light with a light's own
+            # new id, and its shadow starts off. One shadow map
+            # follows one light, so a copy that kept the flag
+            # would only make which light makes the shadows a
+            # matter of list order. C3 has no shadow picker;
+            # C5 owns choosing one.
+            copy_obj["id"] = new_light(
+                self._light_params(obj)["type"])["id"]
+            copy_obj["light"] = self._light_params(obj)
+            copy_obj["light"]["shadow"] = False
+        else:
+            copy_obj["id"] = new_object(obj["shape"])["id"]
         copy_obj["name"] = obj["name"] + " copy"
         copy_obj["position"] = [obj["position"][0] + 30.0,
                                 obj["position"][1] + 30.0,
@@ -4426,10 +4818,85 @@ class MainWindow(QtWidgets.QMainWindow):
             obj[group][idx] = value
             self._viewport.update()
 
+    # -- lights (C3): the inspector edits ---------------------------
+    def _on_light_type_changed(self, index):
+        """Pick a light type: one undo step, and nothing else
+        moves. Every number stays stored whatever the type, so
+        switching a spot to a sun and back finds its cone
+        exactly as it was. Picking the type it already is
+        pushes no step."""
+        if self._refreshing:
+            return False
+        obj = self._selected_light()
+        light_type = self._light_type_combo.itemData(index)
+        if obj is None or light_type not in dict(LIGHT_TYPE_DISPLAY) \
+                or self._light_params(obj)["type"] == light_type:
+            return False
+        self._push_undo()
+        self._stored_light_params(obj)["type"] = light_type
+        self._refresh_outliner()
+        self._refresh_inspector()
+        self._viewport.update()
+        return True
+
+    def _on_light_spin_changed(self, key):
+        """One light number moved (the live-edit pattern the
+        transform spins use): the gesture arms on the first
+        real change and commits on editingFinished, so a whole
+        drag or a typed number is one undo step, and a gesture
+        that ends where it started is none. A number that does
+        not apply to the type writes nothing, however its
+        disabled spin was moved."""
+        if self._refreshing:
+            return False
+        obj = self._selected_light()
+        entry = next((row for row in LIGHT_UI if row["key"] == key),
+                     None)
+        if obj is None or entry is None:
+            return False
+        params = self._light_params(obj)
+        if params["type"] not in entry["types"]:
+            return False
+        value = self._light_spins[key].value()
+        if float(params[key]) == value:
+            return False
+        self._arm_live_edit()
+        self._stored_light_params(obj)[key] = value
+        self._viewport.update()
+        return True
+
+    def _pick_light_color(self):
+        obj = self._selected_light()
+        if obj is None:
+            return
+        current = QtGui.QColor(self._light_params(obj)["color"])
+        color = QtWidgets.QColorDialog.getColor(
+            current, self, "Light color")
+        if color.isValid():
+            self._set_light_color(color.name())
+
+    def _set_light_color(self, hex_value):
+        """Set the light's color (the dialog handler's path, and
+        the testable path, with no modal dialog involved). One
+        undo step for a real change, none for the color it
+        already is or a color that cannot be read."""
+        obj = self._selected_light()
+        color = QtGui.QColor(str(hex_value))
+        if obj is None or not color.isValid():
+            return False
+        value = color.name()
+        if self._light_params(obj)["color"].lower() == value:
+            return False
+        self._push_undo()
+        self._stored_light_params(obj)["color"] = value
+        self._refresh_inspector()
+        self._viewport.update()
+        return True
+
     def _on_material_slider(self, key, value):
         if self._refreshing:
             return
-        obj = find_object(self.scene, self.selected_id) if self.selected_id else None
+        obj = self._material_target()
         if obj is None:
             return
         if obj.get("material", {}).get(key) != round(value, 2):
@@ -4443,7 +4910,7 @@ class MainWindow(QtWidgets.QMainWindow):
         wheel shows plain words."""
         if self._refreshing:
             return
-        obj = find_object(self.scene, self.selected_id) if self.selected_id else None
+        obj = self._material_target()
         if obj is None:
             return
         if obj.get("material", {}).get("texture") != name:
@@ -4493,7 +4960,7 @@ class MainWindow(QtWidgets.QMainWindow):
         lives only in the viewport until the popup closes or a
         pick applies. No undo step, no modified flag. Nothing
         happens with no selection."""
-        if not self.selected_id:
+        if self._material_target() is None:
             return
         self._viewport.set_material_preview(self.selected_id, overrides)
 
@@ -4575,7 +5042,7 @@ class MainWindow(QtWidgets.QMainWindow):
         again."""
         if self._refreshing:
             return
-        obj = find_object(self.scene, self.selected_id) if self.selected_id else None
+        obj = self._material_target()
         if obj is None:
             return
         mat = obj.setdefault("material", {})
@@ -4607,7 +5074,7 @@ class MainWindow(QtWidgets.QMainWindow):
         undo step, the base color only."""
         if self._refreshing:
             return
-        obj = find_object(self.scene, self.selected_id) if self.selected_id else None
+        obj = self._material_target()
         if obj is None:
             return
         mat = obj.setdefault("material", {})
@@ -4637,7 +5104,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # the numbers change no pixel until T20 simulates.
         if self._refreshing:
             return
-        obj = find_object(self.scene, self.selected_id) if self.selected_id else None
+        obj = self._material_target()
         if obj is None:
             return
         value = round(value, 2)
@@ -4664,7 +5131,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # 100-300 ms, so a drag must not bake on every change.
         if self._refreshing:
             return
-        obj = find_object(self.scene, self.selected_id) if self.selected_id else None
+        obj = self._material_target()
         if obj is None:
             return
         if knob["kind"] == "spacing_cm":
@@ -4702,7 +5169,7 @@ class MainWindow(QtWidgets.QMainWindow):
         through the uniforms at once."""
         if self._refreshing:
             return
-        obj = find_object(self.scene, self.selected_id) if self.selected_id else None
+        obj = self._material_target()
         if obj is None:
             return
         mat = obj.setdefault("material", {})
@@ -4727,7 +5194,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # not a re-bake, so the repaint is instant.
         if self._refreshing:
             return
-        obj = find_object(self.scene, self.selected_id) if self.selected_id else None
+        obj = self._material_target()
         if obj is None:
             return
         size_value = round(value, row["decimals"])
@@ -4760,7 +5227,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # so the repaint is instant.
         if self._refreshing:
             return
-        obj = find_object(self.scene, self.selected_id) if self.selected_id else None
+        obj = self._material_target()
         if obj is None:
             return
         wear_value = round(value, row["decimals"])
@@ -4779,7 +5246,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _on_smooth_shading_changed(self, checked):
         if self._refreshing:
             return
-        obj = find_object(self.scene, self.selected_id) if self.selected_id else None
+        obj = self._material_target()
         if obj is None:
             return
         if obj.get("smooth_shading") != checked:
@@ -4790,7 +5257,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _on_cast_shadow_changed(self, checked):
         if self._refreshing:
             return
-        obj = find_object(self.scene, self.selected_id) if self.selected_id else None
+        obj = self._material_target()
         if obj is None:
             return
         if obj.get("cast_shadow", True) != checked:
@@ -4801,7 +5268,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _on_receive_shadow_changed(self, checked):
         if self._refreshing:
             return
-        obj = find_object(self.scene, self.selected_id) if self.selected_id else None
+        obj = self._material_target()
         if obj is None:
             return
         if obj.get("receive_shadow", True) != checked:
@@ -4810,7 +5277,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._viewport.update()
 
     def _pick_color(self):
-        obj = find_object(self.scene, self.selected_id) if self.selected_id else None
+        obj = self._material_target()
         if obj is None:
             return
         current = QtGui.QColor(obj.get("material", {}).get("base_color", "#b0b0b0"))
@@ -5375,34 +5842,43 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.information(self, "Export warnings",
                                               "\n".join(new))
 
-    def _export_mesh(self):
+    def _export_selected(self, title, kind="obj"):
+        """Export the selection, or say in plain words why not.
+        A light has no mesh (C3), so it gets that sentence
+        instead of a file dialog for a file with nothing in it.
+        A scene export is the other path: it passes every
+        object through, and the exporter skips each light with
+        a warning naming it."""
         obj = find_object(self.scene, self.selected_id) \
             if self.selected_id else None
         if obj is None:
             self.statusBar().showMessage("Select an object first")
             return
-        self._export_objects([obj], "Export mesh")
+        if _is_light(obj):
+            self.statusBar().showMessage(
+                f"{obj['name']} is a light, so it has no mesh to "
+                "export. Export the scene for the meshes in it")
+            return
+        self._export_objects([obj], title, kind=kind)
+
+    def _export_mesh(self):
+        self._export_selected("Export mesh")
 
     def _export_scene_obj(self):
-        if not self.scene["objects"]:
+        if not geometry_objects(self.scene):
             self.statusBar().showMessage(
-                "Nothing to export. The scene is empty")
+                "Nothing to export. The scene has no meshes")
             return
         self._export_objects(self.scene["objects"],
                              "Export scene as .obj")
 
     def _export_mesh_glb(self):
-        obj = find_object(self.scene, self.selected_id) \
-            if self.selected_id else None
-        if obj is None:
-            self.statusBar().showMessage("Select an object first")
-            return
-        self._export_objects([obj], "Export mesh as .glb", kind="glb")
+        self._export_selected("Export mesh as .glb", kind="glb")
 
     def _export_scene_glb(self):
-        if not self.scene["objects"]:
+        if not geometry_objects(self.scene):
             self.statusBar().showMessage(
-                "Nothing to export. The scene is empty")
+                "Nothing to export. The scene has no meshes")
             return
         self._export_objects(self.scene["objects"],
                              "Export scene as .glb", kind="glb")

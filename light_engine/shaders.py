@@ -3,10 +3,13 @@
 Five programs, all GLSL 330:
 
 - ``pbr_lite``: the object program. Per-fragment Cook-Torrance PBR
-  (GGX distribution, Schlick Fresnel, Smith geometry) with the
-  scene's 3-point lights + ambient, roughness/metalness response,
-  procedural texture sampling, fitted ACES tone mapping (T4), one
-  shadow map from the key light (T5), and the seven image PBR maps
+  (GGX distribution, Schlick Fresnel, Smith geometry) with every
+  visible sun, point, and spot light object + ambient (C3; the
+  fragment source is generated for the exact visible-light count,
+  so Reblend imposes no light cap and never drops one silently),
+  roughness/metalness response, procedural texture sampling,
+  fitted ACES tone mapping (T4), one shadow map from the
+  designated shadow light (T5), and the seven image PBR maps
   (TX — base colour, normal, roughness, metalness, AO, alpha cutout,
   emissive), every one gated on its own flag uniform so a material
   with no maps runs the original math in the original order and
@@ -17,7 +20,7 @@ Five programs, all GLSL 330:
   user's image map overrides it role by role, and a material with
   no style changes no pixel.
 - ``depth``: vertex-only program for the shadow pass (T5). Renders
-  the scene from the key light's viewpoint into the depth map; the
+  the scene from the shadow light's viewpoint into the depth map; the
   FBO has no color attachment, so the fragment shader is empty.
   Its position attribute is at location 0, the same index the
   object VAOs were built with — a different location would draw
@@ -37,9 +40,11 @@ Five programs, all GLSL 330:
   gradient computed in the shader — no image asset ships or loads.
   Wireframe needs no new program: the lines program draws it.
 
-The sources are plain module constants so they can be inspected and
-tested without Qt. Compiling needs a current GL context; the compile
-helpers import Qt locally and raise ShaderError with the driver's log
+The sources are plain strings (``pbr_lite_frag(count)`` generates the
+one count-sized source; ``PBR_LITE_FRAG`` remains its 3-light form)
+so they can be inspected and tested without Qt. Compiling needs a
+current GL context; the compile helpers import Qt locally and raise
+ShaderError with the driver's log
 on failure — the viewport shows that message plainly and refuses to
 guess.
 """
@@ -71,7 +76,7 @@ void main() {
     vWorldPos = worldPos.xyz;
     vNormal = uNormalMatrix * aNormal;
     vUV = aUV;
-    // Position in the key light's clip space, for the shadow test.
+    // Position in the shadow light's clip space, for the shadow test.
     vLightSpacePos = uLightSpace * worldPos;
     // Object-local position in cm (PO4): the layout transform
     // samples the pattern from the surface itself, in real size,
@@ -82,7 +87,13 @@ void main() {
 }
 """
 
-PBR_LITE_FRAG = """#version 330 core
+# The fragment source is a template only at its two light seams
+# (C3): pbr_lite_frag() below fills the uniform declarations and
+# the light loop for an exact visible-light count. Everything else
+# -- materials, maps, layouts, wear, ambient, environment, and the
+# tone curve -- is this one shared text, so a recompiled light
+# count can never drift into a second material renderer.
+_PBR_LITE_FRAG_TEMPLATE = """#version 330 core
 in vec3 vWorldPos;
 in vec3 vNormal;
 in vec2 vUV;
@@ -95,8 +106,7 @@ uniform float uMetalness;
 uniform sampler2D uTex;
 uniform int uUseTexture;
 uniform vec3 uAmbient;
-uniform vec3 uLightPos[3];
-uniform vec3 uLightColor[3];
+__LIGHT_UNIFORMS__
 uniform vec3 uViewPos;
 uniform float uExposure;
 uniform sampler2D uShadowMap;
@@ -192,7 +202,7 @@ vec3 aces(vec3 x) {
 }
 
 // Shadow test (T5): 1.0 lit, 0.0 fully in shadow. The fragment's
-// light-space position is compared against the key light's depth
+// light-space position is compared against the shadow light's depth
 // map with a 3x3 PCF average, which softens the shadow edge. The
 // bias keeps a surface from shadowing itself (shadow acne); the
 // shadow pass also uses slope-scale polygon offset for the same
@@ -721,28 +731,7 @@ void main() {
         // crease it can actually see.
         color *= ao;
     }
-    for (int i = 0; i < 3; i++) {
-        vec3 L = normalize(uLightPos[i] - vWorldPos);
-        float NdotL = max(dot(N, L), 0.0);
-        if (NdotL <= 0.0) {
-            continue;
-        }
-        vec3 H = normalize(L + V);
-        float NdotV = max(dot(N, V), 0.0);
-        float VdotH = max(dot(V, H), 0.0);
-        float D = distributionGGX(N, H, roughness);
-        float G = geometrySmith(N, V, L, roughness);
-        vec3 F = fresnelSchlick(VdotH, F0);
-        vec3 specular = D * F * G / max(4.0 * NdotV * NdotL, 0.001);
-        vec3 kS = F;
-        vec3 kD = (vec3(1.0) - kS) * (1.0 - metalness);
-        vec3 diffuse = kD * albedo / PI;
-        // Only the key light casts a shadow (light slot 0 — the
-        // viewport always puts the key light there). Ambient, fill
-        // and rim stay unshadowed.
-        float shadow = (i == 0) ? shadowFactor(vLightSpacePos) : 1.0;
-        color += shadow * uLightColor[i] * (diffuse + specular) * NdotL;
-    }
+__LIGHT_LOOP__
     // Environment reflection: this engine has no environment map, so
     // a bare metal would reflect nothing and render black. A cheap
     // vertical gradient — warm ground below, cool sky above —
@@ -769,6 +758,163 @@ void main() {
     FragColor = vec4(aces(color * uExposure), 1.0);
 }
 """
+
+# Light type codes shared by the generated fragment shader and the
+# viewport's uniform upload (C3). Point is 0 because it is the old
+# renderer's one direct-light behaviour; sun and spot are the new
+# branches around it.
+LIGHT_TYPE_CODES = {"point": 0, "sun": 1, "spot": 2}
+
+
+def pbr_lite_frag(light_count):
+    """The PBR fragment source for exactly ``light_count`` lights.
+
+    There is deliberately no maximum here: the arrays and loop are
+    sized to every visible light the caller counted. A graphics
+    card that cannot compile or link that many uniforms fails in
+    ``compile_pbr_lite`` with its own log, where the viewport can
+    show the problem plainly; this function never trims the scene
+    to a number Reblend chose. Zero is a real source too, with no
+    light arrays or loop, so ambient and the environment term still
+    render a scene whose lights were all deleted or hidden.
+
+    Per light the viewport supplies a world position, colour times
+    intensity, the unit direction the light travels (its rotated
+    local -Z), a type code, and ``uLightParams`` as (falloff,
+    radius in cm, cosine of the spot outer half-angle, cosine of
+    the spot inner half-angle). The stored spot angle is the full
+    cone in degrees; blend 0 makes the inner and outer cones one
+    hard edge, blend 1 fades from the centre line to the edge.
+
+    A sun is directional and has no distance falloff. Point and
+    spot falloff 0 is exactly 1; otherwise it is
+    ``1 / (1 + (effective_distance / 100) ** falloff)``, so 100 cm
+    is the reference distance. Radius 0 keeps the real distance
+    and the material roughness untouched. A positive point/spot
+    radius uses ``sqrt(distance^2 + radius^2)`` as the effective
+    distance (softening the near peak) and widens only that light's
+    GGX roughness by its apparent source size; a sun's radius
+    widens its highlight against the same 100 cm reference. That
+    is why migrated point lights (falloff 0, radius 0), uploaded
+    in their scene order, run the old diffuse/specular maths and
+    addition order with an attenuation of exactly 1.
+    """
+    if isinstance(light_count, bool) \
+            or not isinstance(light_count, int) or light_count < 0:
+        raise ValueError(
+            f"light_count must be a non-negative int: {light_count!r}")
+    if light_count == 0:
+        uniforms = """// Lights (C3): none visible. The shadow index stays
+// (-1) so the viewport has one uniform contract at every count.
+uniform int uShadowLightIndex;"""
+        loop = "    // No visible direct lights: ambient only, above."
+    else:
+        uniforms = """// Lights (C3): one array element per visible light, in
+// scene order. uLightDirection is the unit direction the light
+// travels (rotated local -Z). uLightType is 0 point, 1 sun, or
+// 2 spot. uLightParams is (falloff, radius cm, cos spot outer
+// half-angle, cos spot inner half-angle). uShadowLightIndex is
+// the one designated shadow light's element, or -1 for none.
+uniform int uShadowLightIndex;
+uniform vec3 uLightPos[__LIGHT_COUNT__];
+uniform vec3 uLightColor[__LIGHT_COUNT__];
+uniform vec3 uLightDirection[__LIGHT_COUNT__];
+uniform int uLightType[__LIGHT_COUNT__];
+uniform vec4 uLightParams[__LIGHT_COUNT__];""".replace(
+            "__LIGHT_COUNT__", str(light_count))
+        loop = """    for (int i = 0; i < __LIGHT_COUNT__; i++) {
+        int lightType = uLightType[i];
+        float falloff = uLightParams[i].x;
+        float radius = uLightParams[i].y;
+        vec3 L;
+        float attenuation = 1.0;
+        float lightRoughness = roughness;
+        if (lightType == 1) {
+            // Sun: one direction everywhere, no position and no
+            // distance falloff. Radius only widens the highlight,
+            // against the 100 cm reference the other lights use.
+            L = -uLightDirection[i];
+            if (radius > 0.0) {
+                float source = radius / (radius + 100.0);
+                lightRoughness = clamp(
+                    sqrt(roughness * roughness
+                         + 0.25 * source * source), 0.05, 1.0);
+            }
+        } else {
+            vec3 toLight = uLightPos[i] - vWorldPos;
+            L = normalize(toLight);
+            float distanceToLight = length(toLight);
+            float effectiveDistance = distanceToLight;
+            if (radius > 0.0) {
+                // A source with size, not a point: the effective
+                // distance softens the near falloff peak, and the
+                // apparent source size widens this light's GGX
+                // lobe. Radius 0 never enters here, so the old
+                // point-light maths stays exact.
+                effectiveDistance = sqrt(
+                    distanceToLight * distanceToLight
+                    + radius * radius);
+                float source = radius
+                    / max(effectiveDistance, 0.001);
+                lightRoughness = clamp(
+                    sqrt(roughness * roughness
+                         + 0.25 * source * source), 0.05, 1.0);
+            }
+            if (falloff != 0.0) {
+                attenuation = 1.0 / (1.0 + pow(
+                    effectiveDistance / 100.0, falloff));
+            }
+            if (lightType == 2) {
+                // Spot cone around the direction the light travels.
+                // Equal cosines are blend 0, one hard edge (and the
+                // case smoothstep must not be asked to divide by);
+                // otherwise the stored blend is the fade between
+                // the inner and outer cones.
+                float cosTheta = dot(-L, uLightDirection[i]);
+                if (uLightParams[i].w <= uLightParams[i].z) {
+                    attenuation *= cosTheta >= uLightParams[i].z
+                        ? 1.0 : 0.0;
+                } else {
+                    attenuation *= smoothstep(
+                        uLightParams[i].z, uLightParams[i].w, cosTheta);
+                }
+            }
+        }
+        if (attenuation <= 0.0) {
+            continue;
+        }
+        float NdotL = max(dot(N, L), 0.0);
+        if (NdotL <= 0.0) {
+            continue;
+        }
+        vec3 H = normalize(L + V);
+        float NdotV = max(dot(N, V), 0.0);
+        float VdotH = max(dot(V, H), 0.0);
+        float D = distributionGGX(N, H, lightRoughness);
+        float G = geometrySmith(N, V, L, lightRoughness);
+        vec3 F = fresnelSchlick(VdotH, F0);
+        vec3 specular = D * F * G / max(4.0 * NdotV * NdotL, 0.001);
+        vec3 kS = F;
+        vec3 kD = (vec3(1.0) - kS) * (1.0 - metalness);
+        vec3 diffuse = kD * albedo / PI;
+        // Only the designated shadow light reads the one shadow
+        // map. Every other light, and ambient above, stays
+        // unshadowed; -1 matches no element.
+        float shadow = (i == uShadowLightIndex)
+            ? shadowFactor(vLightSpacePos) : 1.0;
+        color += shadow * attenuation * uLightColor[i]
+               * (diffuse + specular) * NdotL;
+    }""".replace("__LIGHT_COUNT__", str(light_count))
+    return (_PBR_LITE_FRAG_TEMPLATE
+            .replace("__LIGHT_UNIFORMS__", uniforms)
+            .replace("__LIGHT_LOOP__", loop))
+
+
+# The launch/default program and the source existing tests inspect:
+# three lights, exactly the migrated Key/Fill/Rim count. The
+# viewport recompiles through pbr_lite_frag() only when the visible
+# count is another number.
+PBR_LITE_FRAG = pbr_lite_frag(3)
 
 # -- depth ----------------------------------------------------------------
 # The shadow pass program (T5). Position at location 0 — the same
@@ -996,15 +1142,13 @@ class ShaderError(Exception):
     driver's log, in plain words the user can report."""
 
 
-def compile_program(name):
-    """Compile and link one program by name. Needs a current GL
-    context. Raises ShaderError on any failure."""
+def _compile_sources(name, vert_src, frag_src):
+    """Compile and link one vertex/fragment pair. Needs a current
+    GL context. Raises ShaderError, carrying the driver's log, on
+    any failure -- including a card whose uniform limit cannot
+    hold a scene's lights."""
     from PySide6.QtOpenGL import (QOpenGLShader, QOpenGLShaderProgram)
 
-    try:
-        vert_src, frag_src = PROGRAMS[name]
-    except KeyError:
-        raise ShaderError(f"Unknown shader program: {name}") from None
     prog = QOpenGLShaderProgram()
     if not prog.addShaderFromSourceCode(QOpenGLShader.Vertex, vert_src):
         raise ShaderError(
@@ -1016,6 +1160,28 @@ def compile_program(name):
         raise ShaderError(
             f"Shader program failed to link ({name}): {prog.log()}")
     return prog
+
+
+def compile_program(name):
+    """Compile and link one program by name. Needs a current GL
+    context. Raises ShaderError on any failure. ``pbr_lite`` here
+    is the default 3-light form; the viewport asks
+    ``compile_pbr_lite`` for any other visible count."""
+    try:
+        vert_src, frag_src = PROGRAMS[name]
+    except KeyError:
+        raise ShaderError(f"Unknown shader program: {name}") from None
+    return _compile_sources(name, vert_src, frag_src)
+
+
+def compile_pbr_lite(light_count):
+    """Compile the PBR program for exactly ``light_count`` visible
+    lights (C3). No count is refused here: if this card cannot
+    compile or link the uniforms, ShaderError carries its log and
+    the viewport shows that instead of dropping lights."""
+    return _compile_sources(
+        f"pbr_lite, {light_count} lights",
+        PBR_LITE_VERT, pbr_lite_frag(light_count))
 
 
 def compile_all():

@@ -92,8 +92,16 @@ class SceneTests(unittest.TestCase):
     def test_new_scene_defaults(self):
         scene = scene_mod.new_scene("Test")
         self.assertEqual(scene["name"], "Test")
-        self.assertEqual(scene["objects"], [])
-        self.assertEqual(len(scene["lights"]), 4)
+        # C3: no geometry, but the three lights a fresh scene
+        # always had are objects now, and ambient alone stays
+        # in scene["lights"].
+        self.assertEqual(scene_mod.geometry_objects(scene), [])
+        self.assertEqual(
+            [o["name"] for o in scene_mod.light_objects(scene)],
+            ["Key", "Fill", "Rim"])
+        self.assertEqual(len(scene["objects"]), 3)
+        self.assertEqual(len(scene["lights"]), 1)
+        self.assertEqual(scene["lights"][0]["kind"], "ambient")
         self.assertEqual(scene["animation"]["fps"], 24)
 
     def test_material_defaults_and_clamps(self):
@@ -122,9 +130,13 @@ class SceneTests(unittest.TestCase):
             scene_mod.save_scene(scene, path)
             loaded = scene_mod.load_scene(path)
         self.assertEqual(loaded["name"], "Round")
-        self.assertEqual(len(loaded["objects"]), 1)
-        self.assertEqual(loaded["objects"][0]["name"], "Crate")
-        self.assertEqual(loaded["objects"][0]["position"], [10.0, 20.0, 30.0])
+        # The crate plus the fresh scene's three light objects.
+        self.assertEqual(len(loaded["objects"]), 4)
+        self.assertEqual(len(scene_mod.geometry_objects(loaded)), 1)
+        self.assertEqual(len(scene_mod.light_objects(loaded)), 3)
+        crate = scene_mod.geometry_objects(loaded)[0]
+        self.assertEqual(crate["name"], "Crate")
+        self.assertEqual(crate["position"], [10.0, 20.0, 30.0])
         self.assertEqual(len(loaded["cameras"]), 1)
 
     def test_normalize_tolerates_missing_fields(self):
@@ -696,7 +708,7 @@ class MaterialParamsTests(unittest.TestCase):
             path = os.path.join(tmp, "scene.json")
             scene_mod.save_scene(scene, path)
             loaded = scene_mod.load_scene(path)
-        mat = loaded["objects"][0]["material"]
+        mat = scene_mod.geometry_objects(loaded)[0]["material"]
         self.assertEqual(mat["style"], "wood_cathedral")
         self.assertEqual(mat["params"], {"rings": 62.5,
                                          "strength": 0.45})
@@ -1003,7 +1015,7 @@ class MaterialLayoutsTests(unittest.TestCase):
             path = os.path.join(tmp, "scene.json")
             scene_mod.save_scene(scene, path)
             loaded = scene_mod.load_scene(path)
-        mat = loaded["objects"][0]["material"]
+        mat = scene_mod.geometry_objects(loaded)[0]["material"]
         self.assertEqual(mat["style"], "wood_cathedral")
         self.assertEqual(mat["layout"], "herringbone")
         self.assertEqual(mat["layout_size"], {"board_width": 9.0,
@@ -1307,7 +1319,7 @@ class MaterialWearTests(unittest.TestCase):
             path = os.path.join(tmp, "scene.json")
             scene_mod.save_scene(scene, path)
             loaded = scene_mod.load_scene(path)
-        mat = loaded["objects"][0]["material"]
+        mat = scene_mod.geometry_objects(loaded)[0]["material"]
         self.assertEqual(mat["style"], "wood_cathedral")
         self.assertEqual(mat["wear"], {"dirt": 50.0, "moss": 25.0})
 
@@ -1356,7 +1368,9 @@ class FileIOTests(unittest.TestCase):
             scene_mod.save_scene(scene, path)
             with open(path, encoding="utf-8") as fh:
                 raw = json.load(fh)
-        self.assertEqual(raw["objects"][0]["shape"], "torus")
+        # Three light objects, then the torus that was added.
+        self.assertEqual([o["shape"] for o in raw["objects"]],
+                         ["light", "light", "light", "torus"])
 
 
 class ShaderSourceTests(unittest.TestCase):
@@ -1522,9 +1536,13 @@ class ShadowTests(unittest.TestCase):
         # 3x3 PCF: nine taps averaged.
         self.assertIn("textureSize(uShadowMap, 0)", frag)
         self.assertIn("shadow / 9.0", frag)
-        # Only the key light (slot 0) is shadowed.
-        self.assertIn("(i == 0) ? shadowFactor(vLightSpacePos) : 1.0",
-                      frag)
+        # Only the designated shadow light is shadowed (C3: the
+        # migrated Key in an old scene, named by index, never a
+        # hard-coded slot 0).
+        self.assertIn("uniform int uShadowLightIndex;", frag)
+        self.assertIn("(i == uShadowLightIndex)", frag)
+        self.assertIn("? shadowFactor(vLightSpacePos) : 1.0", frag)
+        self.assertNotIn("(i == 0) ? shadowFactor", frag)
 
     def test_shadow_flags_default_true(self):
         for shape in ("box", "sphere", "cylinder", "cone", "torus",
@@ -1619,9 +1637,15 @@ class SceneFormatV2Tests(unittest.TestCase):
         self.assertFalse(by_id["cyl1"]["smooth_shading"])
         self.assertFalse(by_id["cyl1"]["cast_shadow"])
         self.assertTrue(by_id["cyl1"]["receive_shadow"])
-        # Every object is an "object" unless the file says emitter.
-        for obj in scene["objects"]:
+        # Every stored object is an "object" unless the file says
+        # emitter; the empty lights list takes the defaults, which
+        # C3 migrates into three light objects after them.
+        for obj in scene_mod.geometry_objects(scene):
             self.assertEqual(obj["kind"], "object")
+        self.assertEqual(len(scene_mod.geometry_objects(scene)), 3)
+        self.assertEqual(
+            [o["name"] for o in scene_mod.light_objects(scene)],
+            ["Key", "Fill", "Rim"])
 
     def test_v1_mistyped_fields_fall_back_to_defaults(self):
         raw = self._v1_scene()
@@ -1697,12 +1721,19 @@ class SceneFormatV2Tests(unittest.TestCase):
     def test_example_tavern_is_v2(self):
         scene = scene_mod.load_scene(str(EXAMPLE))
         self.assertEqual(scene["version"], 2)
-        self.assertEqual(len(scene["objects"]), 19)
+        # 19 tavern objects plus its Key, Fill, and Rim migrated
+        # into light objects (C3).
+        self.assertEqual(len(scene["objects"]), 22)
+        self.assertEqual(len(scene_mod.geometry_objects(scene)), 19)
+        self.assertEqual(len(scene_mod.light_objects(scene)), 3)
         for obj in scene["objects"]:
             self.assertIn("smooth_shading", obj)
             self.assertIn("cast_shadow", obj)
             self.assertIn("receive_shadow", obj)
+        for obj in scene_mod.geometry_objects(scene):
             self.assertEqual(obj["kind"], "object")
+        for obj in scene_mod.light_objects(scene):
+            self.assertEqual(obj["kind"], "light")
 
 
 class MeshFileTests(unittest.TestCase):
@@ -1824,10 +1855,11 @@ class MeshObjectTests(unittest.TestCase):
             path = os.path.join(tmp, "scene.json")
             scene_mod.save_scene(scene, path)
             loaded = scene_mod.load_scene(path)
-        self.assertEqual(loaded["objects"][0]["shape"], "mesh")
-        self.assertEqual(loaded["objects"][0]["mesh_file"],
-                         "assets/gem.mesh.json")
-        self.assertEqual(loaded["objects"][0]["position"], [1.0, 2.0, 3.0])
+        gem = scene_mod.geometry_objects(loaded)[0]
+        self.assertEqual(gem["shape"], "mesh")
+        self.assertEqual(gem["mesh_file"], "assets/gem.mesh.json")
+        self.assertEqual(gem["position"], [1.0, 2.0, 3.0])
+        self.assertEqual(len(scene_mod.light_objects(loaded)), 3)
 
     def test_demo_scene_is_v2_with_a_mesh(self):
         scene = scene_mod.load_scene(str(MESH_DEMO))
@@ -2786,7 +2818,9 @@ class QtMeshTests(unittest.TestCase):
                                                     ghost["id"]))
             self.assertIsNotNone(scene_mod.find_object(window.scene,
                                                        box["id"]))
-            self.assertEqual(len(window.scene["objects"]), 1)
+            self.assertEqual(len(scene_mod.geometry_objects(window.scene)), 1)
+            self.assertEqual(len(scene_mod.light_objects(window.scene)), 3)
+            self.assertEqual(len(window.scene["objects"]), 4)
             self.assertIn("assets/ghost.mesh.json",
                           window.statusBar().currentMessage())
             window.close()
@@ -2848,7 +2882,9 @@ class QtObjImportTests(unittest.TestCase):
             for obj in created:
                 self.assertEqual(obj["shape"], "mesh")
                 self.assertTrue(obj["mesh_file"].startswith("assets/"))
-            self.assertEqual(len(window.scene["objects"]), 3)
+            self.assertEqual(len(scene_mod.geometry_objects(window.scene)), 3)
+            self.assertEqual(len(scene_mod.light_objects(window.scene)), 3)
+            self.assertEqual(len(window.scene["objects"]), 6)
             # Floor 2 + house 16.
             self.assertIn("18 triangles", window._tri_label.text())
             self._pump()
@@ -2892,10 +2928,14 @@ class QtObjImportTests(unittest.TestCase):
             window, _path = self._show_saved_scene(tmp)
             parsed = meshio.parse(str(HOUSE_OBJ))
             window.import_mesh_objects(parsed, 100.0)
-            self.assertEqual(len(window.scene["objects"]), 3)
+            self.assertEqual(len(scene_mod.geometry_objects(window.scene)), 3)
+            self.assertEqual(len(window.scene["objects"]), 6)
             window.undo()
-            self.assertEqual(len(window.scene["objects"]), 1)
-            self.assertEqual(window.scene["objects"][0]["name"], "Floor")
+            self.assertEqual(len(scene_mod.geometry_objects(window.scene)), 1)
+            self.assertEqual(len(scene_mod.light_objects(window.scene)), 3)
+            self.assertEqual(len(window.scene["objects"]), 4)
+            self.assertEqual(scene_mod.geometry_objects(window.scene)[0]["name"],
+                             "Floor")
             window.close()
 
     def test_import_needs_a_saved_scene(self):
@@ -2909,7 +2949,8 @@ class QtObjImportTests(unittest.TestCase):
         parsed = meshio.parse(str(HOUSE_OBJ))
         created = window.import_mesh_objects(parsed, 100.0)
         self.assertEqual(created, [])
-        self.assertEqual(window.scene["objects"], [])
+        self.assertEqual(scene_mod.geometry_objects(window.scene), [])
+        self.assertEqual(len(scene_mod.light_objects(window.scene)), 3)
         window.close()
 
     def test_import_dialog_scale(self):
@@ -3526,7 +3567,9 @@ class QtGlbImportTests(unittest.TestCase):
                                    places=5)
             self.assertEqual(by_name["Pyramid"]["position"],
                              [90.0, 0.0, 0.0])
-            self.assertEqual(len(window.scene["objects"]), 3)
+            self.assertEqual(len(scene_mod.geometry_objects(window.scene)), 3)
+            self.assertEqual(len(scene_mod.light_objects(window.scene)), 3)
+            self.assertEqual(len(window.scene["objects"]), 6)
             # Floor 2 + sample 18.
             self.assertIn("20 triangles", window._tri_label.text())
             self._pump()
@@ -3570,10 +3613,14 @@ class QtGlbImportTests(unittest.TestCase):
             window, _path = self._show_saved_scene(tmp)
             parsed = meshio.parse(str(SAMPLE_GLB))
             window.import_mesh_objects(parsed, 100.0)
-            self.assertEqual(len(window.scene["objects"]), 3)
+            self.assertEqual(len(scene_mod.geometry_objects(window.scene)), 3)
+            self.assertEqual(len(window.scene["objects"]), 6)
             window.undo()
-            self.assertEqual(len(window.scene["objects"]), 1)
-            self.assertEqual(window.scene["objects"][0]["name"], "Floor")
+            self.assertEqual(len(scene_mod.geometry_objects(window.scene)), 1)
+            self.assertEqual(len(scene_mod.light_objects(window.scene)), 3)
+            self.assertEqual(len(window.scene["objects"]), 4)
+            self.assertEqual(scene_mod.geometry_objects(window.scene)[0]["name"],
+                             "Floor")
             window.close()
 
     def test_import_needs_a_saved_scene(self):
@@ -3585,7 +3632,8 @@ class QtGlbImportTests(unittest.TestCase):
         parsed = meshio.parse(str(SAMPLE_GLB))
         created = window.import_mesh_objects(parsed, 100.0)
         self.assertEqual(created, [])
-        self.assertEqual(window.scene["objects"], [])
+        self.assertEqual(scene_mod.geometry_objects(window.scene), [])
+        self.assertEqual(len(scene_mod.light_objects(window.scene)), 3)
         window.close()
 
 
@@ -3648,7 +3696,12 @@ class ObjExportTests(unittest.TestCase):
                                            scale=0.01)
             self.assertEqual(report["objects"], 19)
             self.assertEqual(report["triangles"], 1674)
-            self.assertEqual(report["warnings"], [])
+            # Geometry is clean; the three lights are named as
+            # skipped, never dropped in silence (C3).
+            self.assertEqual(report["warnings"], [
+                "Light '%s' was skipped: .obj files carry "
+                "geometry only, so lights do not export." % name
+                for name in ("Key", "Fill", "Rim")])
             _v, _vt, _vn, faces, groups, mtllib = self._read_obj(path)
             self.assertEqual(len(faces), 1674)
             self.assertEqual(len(groups), 19)
@@ -3956,7 +4009,10 @@ class QtObjExportTests(unittest.TestCase):
                                                 path, 0.01)
             self.assertEqual(report["objects"], 19)
             self.assertEqual(report["triangles"], 1674)
-            self.assertEqual(report["warnings"], [])
+            self.assertEqual(report["warnings"], [
+                "Light '%s' was skipped: .obj files carry geometry "
+                "only, so lights do not export." % name
+                for name in ("Key", "Fill", "Rim")])
             self.assertTrue(os.path.isfile(path))
             self.assertTrue(os.path.isfile(os.path.join(tmp, "tavern.mtl")))
             objects, re_report = meshio.import_mesh(path, 100.0)
@@ -4045,8 +4101,13 @@ class QtObjExportTests(unittest.TestCase):
                                                 path, 0.01)
             self.assertEqual(report["objects"], 1)
             self.assertEqual(report["triangles"], 2)
-            self.assertEqual(len(report["warnings"]), 1)
-            self.assertIn("nope.mesh.json", report["warnings"][0])
+            self.assertEqual(len(report["warnings"]), 4)
+            self.assertEqual(
+                [w for w in report["warnings"] if "nope.mesh.json" in w],
+                [report["warnings"][-1]])
+            for name in ("Key", "Fill", "Rim"):
+                self.assertTrue(any(("Light '%s'" % name) in w
+                                    for w in report["warnings"]))
             window.close()
 
     def test_export_mesh_needs_a_selection(self):
@@ -4069,7 +4130,7 @@ class QtObjExportTests(unittest.TestCase):
         self._pump()
         window._export_scene_obj()
         self.assertEqual(window.statusBar().currentMessage(),
-                         "Nothing to export. The scene is empty")
+                         "Nothing to export. The scene has no meshes")
         window.close()
 
 
@@ -4191,7 +4252,7 @@ class GlbExportTests(unittest.TestCase):
     def test_round_trip_tavern_counts(self):
         """The acceptance test: export the tavern, re-import it
         through import_mesh, same object count AND same triangle
-        count, no warnings."""
+        count, with only the three skipped lights warned about."""
         scene = scene_mod.load_scene(str(EXAMPLE))
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "tavern.glb")
@@ -4199,7 +4260,10 @@ class GlbExportTests(unittest.TestCase):
                                            scale=0.01)
             self.assertEqual(report["objects"], 19)
             self.assertEqual(report["triangles"], 1674)
-            self.assertEqual(report["warnings"], [])
+            self.assertEqual(report["warnings"], [
+                "Light '%s' was skipped: Reblend's .glb export "
+                "carries geometry only, so lights do not export."
+                % name for name in ("Key", "Fill", "Rim")])
             objects, re_report = meshio.import_mesh(path, 100.0)
             self.assertEqual(len(objects), 19)
             self.assertEqual(re_report["objects"], 19)
@@ -4219,7 +4283,7 @@ class GlbExportTests(unittest.TestCase):
             objects, _report = meshio.import_mesh(path, 100.0)
         by_name = {o["name"]: o for o in objects}
         self.assertEqual(len(by_name), 19)
-        for original in scene["objects"]:
+        for original in scene_mod.geometry_objects(scene):
             reimported = by_name[original["name"]]
             for a, b in zip(original["position"],
                             reimported["position"]):
@@ -4240,7 +4304,7 @@ class GlbExportTests(unittest.TestCase):
             meshio_glb.export_glb(scene["objects"], path, scale=0.01)
             objects, _report = meshio.import_mesh(path, 100.0)
         by_name = {o["name"]: o for o in objects}
-        for original in scene["objects"]:
+        for original in scene_mod.geometry_objects(scene):
             material = by_name[original["name"]]["material"]
             self.assertEqual(material["base_color"],
                              original["material"]["base_color"])
@@ -4576,7 +4640,10 @@ class QtGlbExportTests(unittest.TestCase):
                                                path, 0.01)
             self.assertEqual(report["objects"], 19)
             self.assertEqual(report["triangles"], 1674)
-            self.assertEqual(report["warnings"], [])
+            self.assertEqual(report["warnings"], [
+                "Light '%s' was skipped: Reblend's .glb export "
+                "carries geometry only, so lights do not export." % name
+                for name in ("Key", "Fill", "Rim")])
             self.assertTrue(os.path.isfile(path))
             objects, re_report = meshio.import_mesh(path, 100.0)
             self.assertEqual(len(objects), 19)
@@ -4672,8 +4739,13 @@ class QtGlbExportTests(unittest.TestCase):
                                                path, 0.01)
             self.assertEqual(report["objects"], 1)
             self.assertEqual(report["triangles"], 2)
-            self.assertEqual(len(report["warnings"]), 1)
-            self.assertIn("nope.mesh.json", report["warnings"][0])
+            self.assertEqual(len(report["warnings"]), 4)
+            self.assertEqual(
+                [w for w in report["warnings"] if "nope.mesh.json" in w],
+                [report["warnings"][-1]])
+            for name in ("Key", "Fill", "Rim"):
+                self.assertTrue(any(("Light '%s'" % name) in w
+                                    for w in report["warnings"]))
             window.close()
 
     def test_export_mesh_needs_a_selection(self):
@@ -4696,7 +4768,7 @@ class QtGlbExportTests(unittest.TestCase):
         self._pump()
         window._export_scene_glb()
         self.assertEqual(window.statusBar().currentMessage(),
-                         "Nothing to export. The scene is empty")
+                         "Nothing to export. The scene has no meshes")
         window.close()
 
 
@@ -7956,12 +8028,14 @@ class QtInspectorTests(unittest.TestCase):
         # R2: the Material section is gone — the wheel is the
         # material editor now.
         self.assertEqual(set(window._sections),
-                         {"object", "transform", "emitter",
+                         {"object", "transform", "light", "emitter",
                           "physics"})
         for name, section in window._sections.items():
             self.assertTrue(section.is_expanded(), name)
         for name in ("object", "transform"):
             self.assertTrue(window._sections[name].isVisible(), name)
+        # A mug is not a light, so the Light section stays hidden.
+        self.assertTrue(window._sections["light"].isHidden())
         window.close()
 
     def test_section_collapse_expand_instant(self):
@@ -8277,19 +8351,23 @@ class QtInspectorTests(unittest.TestCase):
         window = self.MainWindow(scene=scene)
         before = [window._outliner.item(i)
                   for i in range(window._outliner.count())]
-        scene["objects"][1]["name"] = "Beta renamed"
+        beta = next(o for o in scene_mod.geometry_objects(scene)
+                    if o["name"] == "Beta")
+        beta["name"] = "Beta renamed"
         window._refresh_outliner()
         after = [window._outliner.item(i)
                  for i in range(window._outliner.count())]
         for old, new in zip(before, after):
             self.assertIs(old, new)
-        self.assertEqual(after[1].text(), "Beta renamed (box)")
-        del scene["objects"][0]
+        # Three light rows come first, then Alpha, Beta, Gamma.
+        self.assertEqual(after[4].text(), "Beta renamed (box)")
+        scene["objects"] = [o for o in scene["objects"]
+                            if o["name"] != "Alpha"]
         window._refresh_outliner()
-        self.assertEqual(window._outliner.count(), 2)
-        self.assertEqual(window._outliner.item(0).text(),
+        self.assertEqual(window._outliner.count(), 5)
+        self.assertEqual(window._outliner.item(3).text(),
                          "Beta renamed (box)")
-        self.assertEqual(window._outliner.item(1).text(), "Gamma (box)")
+        self.assertEqual(window._outliner.item(4).text(), "Gamma (box)")
         window.close()
 
     def test_tooltips_present(self):
@@ -9137,10 +9215,12 @@ class QtUnsavedWorkTests(unittest.TestCase):
         self.assertFalse(window.isWindowModified())
         window.undo()
         self.assertTrue(window.isWindowModified())
-        self.assertEqual(len(window.scene["objects"]), 0)
+        self.assertEqual(scene_mod.geometry_objects(window.scene), [])
+        self.assertEqual(len(scene_mod.light_objects(window.scene)), 3)
         window.redo()
         self.assertTrue(window.isWindowModified())
-        self.assertEqual(len(window.scene["objects"]), 1)
+        self.assertEqual(len(scene_mod.geometry_objects(window.scene)), 1)
+        self.assertEqual(len(window.scene["objects"]), 4)
 
     def test_save_clears_modified(self):
         """U31: saving writes the file and clears the flag."""
@@ -9161,7 +9241,8 @@ class QtUnsavedWorkTests(unittest.TestCase):
         self._answer_prompt(QtWidgets.QMessageBox.Discard)
         window._new_scene()
         self.assertEqual(self._prompt_clicks, ["clicked"])
-        self.assertEqual(len(window.scene["objects"]), 0)
+        self.assertEqual(scene_mod.geometry_objects(window.scene), [])
+        self.assertEqual(len(scene_mod.light_objects(window.scene)), 3)
         self.assertFalse(window.isWindowModified())
 
     def test_new_scene_cancel_keeps_everything(self):
@@ -9173,7 +9254,8 @@ class QtUnsavedWorkTests(unittest.TestCase):
         self._answer_prompt(QtWidgets.QMessageBox.Cancel)
         window._new_scene()
         self.assertEqual(self._prompt_clicks, ["clicked"])
-        self.assertEqual(len(window.scene["objects"]), 1)
+        self.assertEqual(len(scene_mod.geometry_objects(window.scene)), 1)
+        self.assertEqual(len(window.scene["objects"]), 4)
         self.assertTrue(window.isWindowModified())
 
     def test_quit_cancel_keeps_window_open(self):
@@ -9231,10 +9313,12 @@ class QtUnsavedWorkTests(unittest.TestCase):
                 QtWidgets.QFileDialog, "getOpenFileName",
                 return_value=(path_b, "")):
             first._open_scene()
-        self.assertEqual(len(first.scene["objects"]), 2)
+        self.assertEqual(len(scene_mod.geometry_objects(first.scene)), 2)
+        self.assertEqual(len(first.scene["objects"]), 5)
         self.assertFalse(first.isWindowModified())
         first.undo()
-        self.assertEqual(len(first.scene["objects"]), 1)
+        self.assertEqual(len(scene_mod.geometry_objects(first.scene)), 1)
+        self.assertEqual(len(first.scene["objects"]), 4)
 
     def test_open_cancel_keeps_scene(self):
         """U23: Cancel on the Open prompt keeps the scene — and
@@ -9250,7 +9334,8 @@ class QtUnsavedWorkTests(unittest.TestCase):
             window._open_scene()
         self.assertEqual(self._prompt_clicks, ["clicked"])
         self.assertFalse(picker.called)
-        self.assertEqual(len(window.scene["objects"]), 1)
+        self.assertEqual(len(scene_mod.geometry_objects(window.scene)), 1)
+        self.assertEqual(len(window.scene["objects"]), 4)
         self.assertTrue(window.isWindowModified())
 
     def test_close_event_spontaneous_discard_accepts(self):
@@ -9636,7 +9721,8 @@ class QtPlainWordsTests(unittest.TestCase):
         text = calls[0][2]
         self.assertIn("triangles", text)
         self.assertNotIn("\u2014", text, text)
-        self.assertEqual(window.scene["objects"], [])
+        self.assertEqual(scene_mod.geometry_objects(window.scene), [])
+        self.assertEqual(len(scene_mod.light_objects(window.scene)), 3)
 
     def test_missing_mesh_warning_has_no_em_dash(self):
         """U33: the warnings for a missing mesh file and an
@@ -11168,7 +11254,7 @@ class MaterialPhysicsTests(unittest.TestCase):
             path = os.path.join(tmp, "old.json")
             scene_mod.save_scene(scene, path)
             loaded = scene_mod.load_scene(path)
-        mat = loaded["objects"][0]["material"]
+        mat = scene_mod.geometry_objects(loaded)[0]["material"]
         self.assertEqual(mat["density"], 1.0)
         self.assertEqual(mat["friction"], 0.5)
         self.assertEqual(mat["restitution"], 0.3)
@@ -11234,7 +11320,7 @@ class MaterialPhysicsTests(unittest.TestCase):
             path = os.path.join(tmp, "steel.json")
             scene_mod.save_scene(scene, path)
             loaded = scene_mod.load_scene(path)
-        mat = loaded["objects"][0]["material"]
+        mat = scene_mod.geometry_objects(loaded)[0]["material"]
         self.assertEqual((mat["density"], mat["friction"],
                           mat["restitution"]), (7.8, 0.3, 0.6))
         self.assertEqual(loaded["version"], 2)
@@ -14024,17 +14110,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-c3", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-sh2", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-c3-RELEASE.zip",
+            "name": "REBLEND-v0.2-sh2-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-c3-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-sh2-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14048,7 +14134,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-c3", with_sha=True):
+    def _release(self, tag="v0.2-sh2", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14076,13 +14162,13 @@ class UpdaterTests(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as archive:
             archive.writestr("main.py", replace_main)
             archive.writestr("light_engine/__init__.py",
-                             "__version__ = \"0.2-c3\"\n")
+                             "__version__ = \"0.2-sh2\"\n")
             archive.writestr("newfile.txt", "new\n")
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-c3"):
+    def _stage(self, tmp, app=None, tag="v0.2-sh2"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14106,27 +14192,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-tx2, so the updater
+        # Pinned: this tree ships as v0.2-c3, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-tx2")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-c3")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-tx2")
+        payload = _release_payload(tag="v0.2-c3")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-tx2")
+        self.assertEqual(result["latest"], "v0.2-c3")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-c3")).encode()}))
+                    _release_payload(tag="v0.2-sh2")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-c3")
+        self.assertEqual(result["latest"], "v0.2-sh2")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14195,10 +14281,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-c3", "assets": [
+        payload = {"tag_name": "v0.2-sh2", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-c3-RELEASE.zip",
+            {"name": "REBLEND-v0.2-sh2-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14277,7 +14363,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-c3")
+            self.assertEqual(pending["tag"], "v0.2-sh2")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14287,7 +14373,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-c3",
+            release = {"tag": "v0.2-sh2",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14309,7 +14395,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-c3",
+            release = {"tag": "v0.2-sh2",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14325,7 +14411,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-c3",
+            release = {"tag": "v0.2-sh2",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14343,7 +14429,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-c3",
+            release = {"tag": "v0.2-sh2",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14363,12 +14449,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-c3")
+            self.assertEqual(result["tag"], "v0.2-sh2")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-c3",
+            self.assertIn("v0.2-sh2",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14411,7 +14497,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-c3", "sha256": digest,
+                {"tag": "v0.2-sh2", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14430,7 +14516,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-c3", "sha256": digest,
+                {"tag": "v0.2-sh2", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14455,7 +14541,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-c3", "sha256": digest,
+                {"tag": "v0.2-sh2", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14481,7 +14567,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-c3"}))
+                json.dumps({"tag": "v0.2-sh2"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14595,7 +14681,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-c3", with_sha=True):
+    def _release(self, tag="v0.2-sh2", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14645,15 +14731,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-tx2",
-                    "release": self._release(tag="v0.2-tx2")}
+            return {"state": "current", "latest": "v0.2-c3",
+                    "release": self._release(tag="v0.2-c3")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-tx2", self._infos[0][1])
+        self.assertIn("v0.2-c3", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14673,8 +14759,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-tx2",
-                    "release": self._release(tag="v0.2-tx2")}
+            return {"state": "current", "latest": "v0.2-c3",
+                    "release": self._release(tag="v0.2-c3")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14703,14 +14789,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-c3",
+            return {"state": "newer", "latest": "v0.2-sh2",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-c3", self._questions[0][1])
+        self.assertIn("v0.2-sh2", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14721,7 +14807,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-c3",
+            return {"state": "newer", "latest": "v0.2-sh2",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14829,7 +14915,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-c3")
+            self.assertEqual(pending["tag"], "v0.2-sh2")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14841,7 +14927,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-tx2",
+            return {"state": "current", "latest": "v0.2-c3",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -16392,7 +16478,9 @@ class QtShadingModeTests(unittest.TestCase):
     def _window(self, objects, select=None, scene=None):
         if scene is None:
             scene = scene_mod.new_scene()
-            scene["objects"] = objects
+            # C3: keep the default light objects the old scene
+            # lights list used to supply.
+            scene["objects"] = scene_mod.light_objects(scene) + list(objects)
         window = self.MainWindow(scene=scene)
         window.resize(1100, 700)
         window.show()
@@ -16551,6 +16639,8 @@ class QtShadingModeTests(unittest.TestCase):
                                 "roughness": 0.95, "metalness": 0.8})
         for light in window.scene["lights"]:
             light["intensity"] = 0.05
+        for light in scene_mod.light_objects(window.scene):
+            light["light"]["intensity"] = 0.05
         self.assertGreater(
             self._differing(shaded_wood, self._grab(window, "shaded")),
             1000)
@@ -16713,7 +16803,8 @@ class QtShadingModeTests(unittest.TestCase):
         self.assertNotIn("hidden", vp._vbos)
         wireframe = self._grab(window, "wireframe")
         window.scene["objects"] = [
-            o for o in window.scene["objects"] if o["id"] == "ball"]
+            o for o in window.scene["objects"]
+            if o["id"] == "ball" or o.get("kind") == "light"]
         self.assertEqual(
             self._differing(wireframe, self._grab(window, "wireframe")), 0)
         # Deleted objects prune their wireframe buffers too.
@@ -18672,7 +18763,7 @@ class ImageMapTests(unittest.TestCase):
             path = os.path.join(tmp, "scene.json")
             scene_mod.save_scene(scene, path)
             loaded = scene_mod.load_scene(path)
-        mat = loaded["objects"][0]["material"]
+        mat = scene_mod.geometry_objects(loaded)[0]["material"]
         self.assertEqual(mat["maps"], maps)
         self.assertEqual(list(mat["maps"]),
                          list(image_maps_mod.MAP_ROLES))
@@ -18859,13 +18950,15 @@ class QtImageMapTests(unittest.TestCase):
         if over:
             obj["material"] = scene_mod.default_material(
                 {**obj["material"], **over})
-        scene["objects"] = [obj]
+        scene["objects"] = scene_mod.light_objects(scene) + [obj]
         return scene
 
     def _viewport(self):
         vp = self.Viewport()
         vp.resize(320, 320)
         vp.show()
+        # Clean pixel renders: C3 light icons are interactive only.
+        vp.set_gizmo_suppressed(True)
         vp.set_quality_mode("final")
         self._pump()
         return vp
@@ -19264,9 +19357,9 @@ class QtImageMapTests(unittest.TestCase):
             self.assertNotIn(source, Path(path).read_text())
             loaded = scene_mod.load_scene(path)
             self.assertEqual(
-                loaded["objects"][0]["material"]["maps"], maps)
+                scene_mod.geometry_objects(loaded)[0]["material"]["maps"], maps)
             self.assertEqual(
-                loaded["objects"][0]["material"]["metalness"], 1.0)
+                scene_mod.geometry_objects(loaded)[0]["material"]["metalness"], 1.0)
             # A saved scene copies a new pick in at once, and the
             # reload really renders mapped, with no warning.
             window.scene_path = path
@@ -20027,11 +20120,17 @@ class QtTextureCacheTests(unittest.TestCase):
         if over:
             obj["material"] = scene_mod.default_material(
                 {**obj["material"], **over})
-        scene["objects"] = [obj]
+        scene["objects"] = scene_mod.light_objects(scene) + [obj]
         if lights is not None:
-            for light, (pos, inten) in zip(scene["lights"], lights):
+            # C3: first three tuples are the Key/Fill/Rim light
+            # objects, the fourth is ambient, as in the old list.
+            for light, (pos, inten) in zip(
+                    scene_mod.light_objects(scene), lights[:3]):
                 light["position"] = list(pos)
-                light["intensity"] = inten
+                light["light"]["intensity"] = inten
+            if len(lights) > 3:
+                scene["lights"][0]["position"] = list(lights[3][0])
+                scene["lights"][0]["intensity"] = lights[3][1]
         return scene
 
     def _styled(self, style, lights, **extra):
@@ -20046,6 +20145,8 @@ class QtTextureCacheTests(unittest.TestCase):
         vp._texture_cache_dir = cache
         vp.resize(320, 320)
         vp.show()
+        # Clean pixel renders: C3 light icons are interactive only.
+        vp.set_gizmo_suppressed(True)
         vp.set_quality_mode("final")
         self._pump()
         return vp
@@ -20311,7 +20412,7 @@ class QtTextureCacheTests(unittest.TestCase):
                 self.assertEqual(entry["bake_seconds"], 0.0)
                 # A second colour shares the one detail pair.
                 scene = self._styled("wood_cathedral", self._LEFT)
-                other = copy.deepcopy(scene["objects"][0])
+                other = copy.deepcopy(scene_mod.geometry_objects(scene)[0])
                 other["id"] = "other"
                 other["position"] = [300.0, 0.0, 0.0]
                 other["material"]["base_color"] = "#3a2a18"
@@ -20431,7 +20532,7 @@ class QtTextureCacheTests(unittest.TestCase):
 
                 def textured(scene):
                     bare = copy.deepcopy(scene)
-                    bare["objects"][0]["material"]["maps"] = {}
+                    scene_mod.geometry_objects(bare)[0]["material"]["maps"] = {}
                     got = self._render(vp, scene, base=project)
                     self.assertGreater(self._diff(
                         got, self._render(vp, bare, base=project))[0],
@@ -20444,9 +20545,9 @@ class QtTextureCacheTests(unittest.TestCase):
                 # pointing at its own portable copies.
                 self.assertEqual(window._write_scene(path), [])
                 loaded = scene_mod.load_scene(path)
-                self.assertEqual(loaded["objects"][0]["material"]["maps"],
+                self.assertEqual(scene_mod.geometry_objects(loaded)[0]["material"]["maps"],
                                  maps)
-                self.assertEqual(loaded["objects"][0]["mesh_file"],
+                self.assertEqual(scene_mod.geometry_objects(loaded)[0]["mesh_file"],
                                  obj["mesh_file"])
                 self.assertNotIn(source, Path(path).read_text())
                 textured(loaded)
@@ -20498,6 +20599,1107 @@ class QtTextureCacheTests(unittest.TestCase):
             finally:
                 window.close()
                 self._pump(4)
+
+
+
+class LightObjectTests(unittest.TestCase):
+    """C3 headless: lights as scene objects. The old key, fill,
+    and rim migrate exactly and once, ambient stays alone in
+    scene["lights"], the three types carry one whole parameter
+    set with mathematical clamps only, exports skip lights by
+    name, and the shaded shader is sized to the real visible
+    count, zero included, with no cap in Reblend."""
+
+    def _legacy(self):
+        return {
+            "name": "Old", "version": 2,
+            "objects": [{"id": "crate", "name": "Crate",
+                         "shape": "box"}],
+            # Deliberately not in shading order, and the key is
+            # stored twice: the last key is the one the old
+            # viewport shaded with.
+            "lights": [
+                {"name": "Rimmy", "kind": "rim",
+                 "position": [1.0, 400.0, 250.0],
+                 "color": "#ffe8c8", "intensity": 0.5},
+                {"name": "Stale key", "kind": "key",
+                 "position": [9.0, 9.0, 9.0],
+                 "color": "#000000", "intensity": 9.0},
+                {"name": "Ambient", "kind": "ambient",
+                 "position": [0.0, 0.0, 0.0],
+                 "color": "#102030", "intensity": 0.21},
+                {"name": "Key light", "kind": "key",
+                 "position": [-300.0, -300.0, 400.0],
+                 "color": "#ABCDEF", "intensity": 0.9},
+                {"name": "Fill", "kind": "fill",
+                 "position": [300.0, -200.0, 150.0],
+                 "color": "#cfe0ff", "intensity": 0.45},
+                {"name": "Ignored", "kind": "disco",
+                 "position": [0.0, 0.0, 0.0],
+                 "color": "#ff0000", "intensity": 5.0},
+            ],
+            "animation": {"fps": 24, "end_frame": 48, "keys": {}},
+        }
+
+    def test_migration_is_exact_ordered_and_key_owns_the_shadow(self):
+        scene = scene_mod.normalize_scene(self._legacy())
+        lights = scene_mod.light_objects(scene)
+        self.assertEqual([o["name"] for o in lights],
+                         ["Key light", "Fill", "Rimmy"])
+        self.assertEqual([o["id"] for o in lights],
+                         ["light-key", "light-fill", "light-rim"])
+        # Geometry first, migrated lights after, in key/fill/rim
+        # shading order whatever the file order was.
+        self.assertEqual([o["id"] for o in scene["objects"]],
+                         ["crate", "light-key", "light-fill",
+                          "light-rim"])
+        self.assertEqual(
+            [(o["position"], o["light"]["color"],
+              o["light"]["intensity"]) for o in lights],
+            [([-300.0, -300.0, 400.0], "#ABCDEF", 0.9),
+             ([300.0, -200.0, 150.0], "#cfe0ff", 0.45),
+             ([1.0, 400.0, 250.0], "#ffe8c8", 0.5)])
+        for obj in lights:
+            self.assertEqual((obj["kind"], obj["shape"],
+                              obj["params"]), ("light", "light", {}))
+            self.assertEqual(obj["light"]["type"], "point")
+            # Distance never dimmed the old slots.
+            self.assertEqual(obj["light"]["falloff"], 0.0)
+            self.assertEqual(obj["light"]["radius"], 0.0)
+            self.assertTrue(obj["visible"])
+            self.assertFalse(obj["cast_shadow"])
+            self.assertFalse(obj["receive_shadow"])
+        self.assertEqual([o["light"]["shadow"] for o in lights],
+                         [True, False, False])
+        self.assertIs(scene_mod.shadow_light(scene), lights[0])
+        self.assertEqual(scene["lights"],
+                         [{"name": "Ambient", "kind": "ambient",
+                           "position": [0.0, 0.0, 0.0],
+                           "color": "#102030", "intensity": 0.21}])
+        # A stored id collision gets the next stable suffix, and
+        # loading the same file again gives the same ids.
+        raw = self._legacy()
+        raw["objects"][0]["id"] = "light-key"
+        again = scene_mod.normalize_scene(copy.deepcopy(raw))
+        self.assertEqual(
+            [o["id"] for o in scene_mod.light_objects(again)],
+            ["light-key-2", "light-fill", "light-rim"])
+        self.assertEqual(
+            [o["id"] for o in scene_mod.light_objects(
+                scene_mod.normalize_scene(copy.deepcopy(raw)))],
+            ["light-key-2", "light-fill", "light-rim"])
+
+    def test_missing_slots_defaults_and_no_remigration(self):
+        # One old slot stays one light; its missing fields take
+        # the old viewport fallbacks, not fresh-scene values.
+        scene = scene_mod.normalize_scene({
+            "objects": [{"id": "b", "shape": "box"}],
+            "lights": [{"kind": "fill"}]})
+        lights = scene_mod.light_objects(scene)
+        self.assertEqual(len(lights), 1)
+        self.assertEqual(lights[0]["name"], "Fill")
+        self.assertEqual(lights[0]["position"], [0.0, 0.0, 0.0])
+        self.assertEqual(lights[0]["light"]["color"], "#ffffff")
+        self.assertEqual(lights[0]["light"]["intensity"], 0.8)
+        self.assertFalse(lights[0]["light"]["shadow"])
+        # No designated light: the first visible one is the
+        # fallback, so the one shadow map still has a light.
+        self.assertIs(scene_mod.shadow_light(scene), lights[0])
+        self.assertEqual(scene["lights"][0]["intensity"], 0.35)
+        # Missing, empty, and not-a-list lights all take the old
+        # defaults, migrated the same way.
+        for raw in ({"objects": []}, {"objects": [], "lights": []},
+                    {"objects": [], "lights": "nope"}):
+            got = scene_mod.normalize_scene(copy.deepcopy(raw))
+            self.assertEqual(
+                [o["name"] for o in scene_mod.light_objects(got)],
+                ["Key", "Fill", "Rim"], raw)
+            self.assertEqual(len(got["lights"]), 1)
+        # Ambient alone is a scene whose lights were deleted:
+        # nothing migrates back.
+        bare = scene_mod.normalize_scene({
+            "objects": [{"id": "b", "shape": "box"}],
+            "lights": [{"name": "Ambient", "kind": "ambient",
+                        "color": "#ffffff", "intensity": 0.35}]})
+        self.assertEqual(scene_mod.light_objects(bare), [])
+        self.assertIsNone(scene_mod.shadow_light(bare))
+        # Light objects present plus stale legacy entries: the
+        # objects are the lights, never migrated a second time,
+        # through a real save and reload as well.
+        scene = scene_mod.normalize_scene(self._legacy())
+        scene["lights"] = scene["lights"] + [
+            {"name": "Ghost", "kind": "key",
+             "position": [1.0, 2.0, 3.0], "color": "#ff0000",
+             "intensity": 7.0}]
+        self.assertEqual(
+            len(scene_mod.light_objects(
+                scene_mod.normalize_scene(copy.deepcopy(scene)))), 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "scene.json")
+            scene_mod.save_scene(
+                scene_mod.normalize_scene(self._legacy()), path)
+            loaded = scene_mod.load_scene(path)
+            scene_mod.save_scene(loaded, path)
+            loaded = scene_mod.load_scene(path)
+            raw = json.loads(Path(path).read_text())
+        self.assertEqual(
+            [o["id"] for o in scene_mod.light_objects(loaded)],
+            ["light-key", "light-fill", "light-rim"])
+        self.assertEqual([e["kind"] for e in raw["lights"]],
+                         ["ambient"])
+
+    def test_types_direction_and_mathematical_clamps_only(self):
+        self.assertEqual(scene_mod.LIGHT_TYPES,
+                         ("sun", "point", "spot"))
+        starts = {t: scene_mod.new_light(t)["light"]
+                  for t in scene_mod.LIGHT_TYPES}
+        self.assertEqual((starts["sun"]["intensity"],
+                          starts["sun"]["falloff"]), (1.0, 0.0))
+        self.assertEqual((starts["point"]["intensity"],
+                          starts["point"]["falloff"]), (2.0, 2.0))
+        self.assertEqual((starts["spot"]["intensity"],
+                          starts["spot"]["falloff"],
+                          starts["spot"]["spot_angle"],
+                          starts["spot"]["spot_blend"]),
+                         (3.0, 2.0, 45.0, 0.25))
+        for params in starts.values():
+            self.assertEqual(set(params),
+                             {"type", "color", "intensity", "falloff",
+                              "radius", "spot_angle", "spot_blend",
+                              "shadow"})
+        self.assertEqual(scene_mod.new_light("disco")["light"]["type"],
+                         "point")
+        # No ceiling on brightness, falloff, or radius; only the
+        # floors and the cone's own maths clamp.
+        wild = scene_mod.default_light_params({
+            "type": "spot", "color": "red", "intensity": 10 ** 12,
+            "falloff": 500.0, "radius": 10 ** 9,
+            "spot_angle": 720.0, "spot_blend": 4.0,
+            "shadow": "yes"})
+        self.assertEqual(wild["intensity"], float(10 ** 12))
+        self.assertEqual(wild["falloff"], 500.0)
+        self.assertEqual(wild["radius"], float(10 ** 9))
+        self.assertEqual((wild["spot_angle"], wild["spot_blend"],
+                          wild["color"]), (180.0, 1.0, "#ffffff"))
+        low = scene_mod.default_light_params({
+            "type": "spot", "intensity": -2.0, "falloff": -1.0,
+            "radius": -5.0, "spot_angle": -10.0,
+            "spot_blend": -1.0, "shadow": False})
+        self.assertEqual(
+            [low[k] for k in ("intensity", "falloff", "radius",
+                              "spot_angle", "spot_blend")],
+            [0.0] * 5)
+        self.assertFalse(low["shadow"])
+        bad = scene_mod.default_light_params({
+            "type": "point", "intensity": float("nan"),
+            "falloff": float("inf"), "radius": True,
+            "spot_angle": "wide", "spot_blend": None})
+        self.assertEqual((bad["intensity"], bad["falloff"],
+                          bad["radius"], bad["spot_angle"],
+                          bad["spot_blend"]),
+                         (2.0, 2.0, 0.0, 45.0, 0.25))
+        # A numeric string worked in the old viewport and still does.
+        self.assertEqual(scene_mod.default_light_params(
+            {"intensity": "0.9"})["intensity"], 0.9)
+        # Rotated local -Z, z-up: down at rest, +Y at x 90, and
+        # scale and position never aim a light.
+        self.assertEqual(scene_mod.light_direction([0, 0, 0]),
+                         (0.0, 0.0, -1.0))
+        for got, want in zip(scene_mod.light_direction([90, 0, 0]),
+                             (0.0, 1.0, 0.0)):
+            self.assertAlmostEqual(got, want, places=9)
+        for got, want in zip(scene_mod.light_direction([0, 90, 0]),
+                             (-1.0, 0.0, 0.0)):
+            self.assertAlmostEqual(got, want, places=9)
+        sun = scene_mod.new_light("sun", position=[999.0, 0.0, 0.0],
+                                  rotation=[90.0, 0.0, 0.0])
+        sun["scale"] = [5.0, 0.1, 2.0]
+        self.assertEqual(scene_mod.light_direction(sun),
+                         scene_mod.light_direction([90, 0, 0]))
+        self.assertEqual(scene_mod.light_direction("junk"),
+                         (0.0, 0.0, -1.0))
+
+    def test_light_object_normalization_shadow_fallback_and_counts(self):
+        raw = {"id": "s", "name": "Spot", "kind": "light",
+               "shape": "box", "params": {"size": [9, 9, 9]},
+               "mesh_file": "assets/x.mesh.json",
+               "mesh_data": {"positions": []},
+               "emitter": {"rate": 5.0},
+               "position": [1.0, 2.0, 3.0],
+               "rotation": [10.0, 20.0, 30.0],
+               "scale": [2.0, 2.0, 2.0], "visible": False,
+               "cast_shadow": True, "receive_shadow": True,
+               "light": {"type": "spot", "shadow": True}}
+        obj = scene_mod.normalize_object(raw)
+        self.assertEqual((obj["kind"], obj["shape"], obj["params"]),
+                         ("light", "light", {}))
+        for key in ("mesh_file", "mesh_data", "emitter"):
+            self.assertNotIn(key, obj)
+        self.assertEqual(obj["position"], [1.0, 2.0, 3.0])
+        self.assertEqual(obj["rotation"], [10.0, 20.0, 30.0])
+        self.assertFalse(obj["visible"])
+        self.assertFalse(obj["cast_shadow"])
+        # Shape alone counts too, so a hand-edited file can never
+        # tessellate a light.
+        self.assertEqual(scene_mod.normalize_object(
+            {"shape": "light"})["kind"], "light")
+        scene = scene_mod.new_scene()
+        box = scene_mod.new_object("box")
+        scene["objects"].append(box)
+        scene["objects"].append(scene_mod.new_emitter("Fire"))
+        self.assertEqual(scene_mod.geometry_objects(scene), [box])
+        # Crate plus the emitter marker box; three lights add none.
+        self.assertEqual(scene_mod.total_triangles(scene), 24)
+        lights = scene_mod.light_objects(scene)
+        self.assertIs(scene_mod.shadow_light(scene), lights[0])
+        lights[0]["visible"] = False
+        # Designated Key hidden, nobody else designated: first
+        # visible light, never the hidden one.
+        self.assertIs(scene_mod.shadow_light(scene), lights[1])
+        lights[2]["light"]["shadow"] = True
+        self.assertIs(scene_mod.shadow_light(scene), lights[2])
+        for light in lights:
+            light["visible"] = False
+        self.assertIsNone(scene_mod.shadow_light(scene))
+
+    def test_exports_skip_every_light_by_name(self):
+        scene = scene_mod.new_scene()
+        scene["objects"].append(scene_mod.new_object(
+            "box", name="Crate"))
+        spot = scene_mod.new_light("spot", name="Stage")
+        spot["visible"] = False
+        scene["objects"].append(spot)
+        names = ("Key", "Fill", "Rim", "Stage")
+        with tempfile.TemporaryDirectory() as tmp:
+            obj_path = os.path.join(tmp, "scene.obj")
+            report = meshio_obj.export_obj(scene["objects"], obj_path)
+            text = Path(obj_path).read_text()
+            glb_path = os.path.join(tmp, "scene.glb")
+            glb = meshio_glb.export_glb(scene["objects"], glb_path)
+            objects, back = meshio.import_mesh(glb_path, 100.0)
+        self.assertEqual((report["objects"], report["triangles"]),
+                         (1, 12))
+        self.assertEqual(report["warnings"], [
+            "Light '%s' was skipped: .obj files carry geometry "
+            "only, so lights do not export." % n for n in names])
+        self.assertIn("Crate", text)
+        for name in names:
+            self.assertNotIn(name, text)
+        self.assertEqual((glb["objects"], glb["triangles"]), (1, 12))
+        self.assertEqual(glb["warnings"], [
+            "Light '%s' was skipped: Reblend's .glb export carries "
+            "geometry only, so lights do not export." % n
+            for n in names])
+        self.assertEqual([o["name"] for o in objects], ["Crate"])
+        self.assertEqual(back["warnings"], [])
+        # The plans the dialogs show say the same thing before a
+        # file is written.
+        for module in (meshio_obj, meshio_glb):
+            items, plan = module.plan_export(scene["objects"])
+            self.assertEqual([i[0]["name"] for i in items], ["Crate"])
+            self.assertEqual(len(plan["warnings"]), 4)
+
+    def test_dynamic_shader_counts_zero_many_and_no_cap(self):
+        zero = shaders.pbr_lite_frag(0)
+        self.assertIn("uniform int uShadowLightIndex;", zero)
+        self.assertNotIn("uLightPos[", zero)
+        self.assertNotIn("for (int i = 0; i < 0", zero)
+        self.assertIn("ambient only", zero)
+        for count in (1, 3, 17, 64, 500):
+            frag = shaders.pbr_lite_frag(count)
+            for name in ("uLightPos", "uLightColor",
+                         "uLightDirection", "uLightType",
+                         "uLightParams"):
+                self.assertIn("%s[%d];" % (name, count), frag,
+                              (count, name))
+            self.assertIn("for (int i = 0; i < %d; i++)" % count,
+                          frag)
+            self.assertIn("(i == uShadowLightIndex)", frag)
+            self.assertNotIn("__LIGHT_COUNT__", frag)
+        # The default program is the migrated three.
+        self.assertEqual(shaders.PROGRAMS["pbr_lite"][1],
+                         shaders.pbr_lite_frag(3))
+        frag = shaders.pbr_lite_frag(4)
+        # Sun direction only, falloff 0 exactly 1, the 100 cm
+        # reference, radius softening, and the spot cone.
+        self.assertIn("L = -uLightDirection[i];", frag)
+        self.assertIn("if (falloff != 0.0)", frag)
+        self.assertIn("effectiveDistance / 100.0", frag)
+        self.assertIn("radius * radius", frag)
+        self.assertIn("smoothstep(", frag)
+        self.assertEqual(shaders.LIGHT_TYPE_CODES,
+                         {"point": 0, "sun": 1, "spot": 2})
+        for bad in (-1, True, 2.5, "3", None):
+            with self.assertRaises(ValueError):
+                shaders.pbr_lite_frag(bad)
+
+    def test_light_inspector_data_plain_and_no_shadow_picker(self):
+        from light_engine import inspector_data as data
+        self.assertEqual(data.LIGHT_TYPE_DISPLAY,
+                         (("sun", "Sun"), ("point", "Point"),
+                          ("spot", "Spot")))
+        rows = {row["key"]: row for row in data.LIGHT_UI}
+        self.assertEqual(list(rows),
+                         ["intensity", "falloff", "radius",
+                          "spot_angle", "spot_blend"])
+        self.assertEqual(rows["falloff"]["types"], ("point", "spot"))
+        self.assertEqual(rows["spot_angle"]["types"], ("spot",))
+        self.assertEqual((rows["spot_angle"]["low"],
+                          rows["spot_angle"]["high"]), (0.0, 180.0))
+        for text in data.LIGHT_HELP.values():
+            self.assertTrue(text.endswith("."), text)
+            self.assertNotIn("—", text)
+            self.assertNotIn("&", text)
+        self.assertIn("Key", data.LIGHT_HELP["shadow"])
+        self.assertIn("first visible light",
+                      data.LIGHT_HELP["shadow"])
+        self.assertIn("no shadow picker yet",
+                      data.LIGHT_HELP["shadow"])
+        # C5 owns choosing a shadow light: C3 ships no checkbox,
+        # picker, or handler for it.
+        window = (HERE / "light_engine" / "window.py").read_text()
+        self.assertNotIn("Makes the shadows", window)
+        self.assertNotIn("_light_shadow_check", window)
+        self.assertNotIn("_on_light_shadow_changed", window)
+
+    def test_all_types_and_animation_keys_round_trip(self):
+        scene = scene_mod.new_scene("Lit")
+        scene["objects"] = [scene_mod.new_object("box", name="Crate")]
+        made = []
+        for i, light_type in enumerate(scene_mod.LIGHT_TYPES):
+            obj = scene_mod.new_light(
+                light_type, name=light_type.title() + " one",
+                position=[10.0 * i, -20.0, 30.0],
+                rotation=[15.0 * i, 0.0, 45.0],
+                params={"color": "#123456", "intensity": 2.5 + i,
+                        "falloff": 1.5, "radius": 12.0,
+                        "spot_angle": 60.0, "spot_blend": 0.4,
+                        "shadow": i == 0})
+            obj["id"] = "light-" + light_type
+            made.append(copy.deepcopy(obj))
+            scene["objects"].append(obj)
+        anim_mod.set_key(scene, "light-spot", "position", 0,
+                         [0.0, -100.0, 100.0])
+        anim_mod.set_key(scene, "light-spot", "position", 24,
+                         [100.0, -100.0, 100.0])
+        anim_mod.set_key(scene, "light-sun", "rotation", 24,
+                         [90.0, 0.0, 0.0])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "lit.json")
+            scene_mod.save_scene(scene, path)
+            loaded = scene_mod.load_scene(path)
+        self.assertEqual(scene_mod.light_objects(loaded), made)
+        self.assertEqual(loaded["animation"]["keys"],
+                         scene["animation"]["keys"])
+        sampled = anim_mod.sample_object(
+            loaded, scene_mod.find_object(loaded, "light-spot"), 12)
+        self.assertEqual(sampled["position"], [50.0, -100.0, 100.0])
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtLightObjectTests(unittest.TestCase):
+    """C3 in the real window and viewport: adding and editing
+    sun, point, and spot lights, undo and no-ops, duplicate,
+    delete, and animation; real pixels from several lights at
+    once and from every one of many; falloff, radius, and the
+    spot cone; icons that pick and drag but never reach a clean
+    render; zero lights, the measured cost, a graphics card
+    that cannot link a count, and the one shadow map's
+    designated light and fallback. No shadow picker: C5."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = QtWidgets.QApplication.instance()
+        if cls._app is None:
+            cls._app = QtWidgets.QApplication([])
+        from light_engine.viewport import Viewport
+        from light_engine.window import MainWindow
+        cls.Viewport = Viewport
+        cls.MainWindow = MainWindow
+
+    def _pump(self, rounds=6):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(rounds):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(20)
+
+    def _light(self, light_type, name, position=(0.0, -300.0, 0.0),
+               rotation=(0.0, 0.0, 0.0), **params):
+        params.setdefault("shadow", False)
+        params.setdefault("falloff", 0.0)
+        obj = scene_mod.new_light(light_type, name=name,
+                                  position=list(position),
+                                  rotation=list(rotation),
+                                  params=params)
+        obj["id"] = "light-" + name.lower().replace(" ", "-")
+        return obj
+
+    def _scene(self, lights=(), ambient=0.0):
+        scene = scene_mod.new_scene("C3")
+        box = scene_mod.new_object(
+            "box", name="Box", params={"size": [200.0, 200.0, 200.0]},
+            material={"base_color": "#ffffff", "roughness": 1.0,
+                      "metalness": 0.0})
+        box["id"] = "box"
+        box["cast_shadow"] = False
+        box["receive_shadow"] = False
+        scene["objects"] = [box] + list(lights)
+        scene["lights"] = [{"name": "Ambient", "kind": "ambient",
+                            "position": [0.0, 0.0, 0.0],
+                            "color": "#ffffff",
+                            "intensity": ambient}]
+        return scene
+
+    def _viewport(self, width=320, height=320):
+        vp = self.Viewport()
+        vp.resize(width, height)
+        vp.show()
+        vp.set_quality_mode("final")
+        self._pump()
+        return vp
+
+    def _close_vp(self, vp):
+        vp.cleanup_gl()
+        vp.close()
+        vp.deleteLater()
+        self._pump(3)
+
+    def _render(self, vp, scene=None, clean=True, frame=0,
+                camera=(0.0, -500.0, 0.0), target=(0.0, 0.0, 0.0)):
+        from PySide6 import QtGui
+        if scene is not None:
+            vp.set_scene(scene)
+            vp.set_camera_position(camera, target)
+        vp.set_frame(frame)
+        if clean:
+            vp.set_gizmo_suppressed(True)
+            try:
+                with vp.full_quality():
+                    vp.update()
+                    self._pump(4)
+                    img = vp.grabFramebuffer()
+            finally:
+                vp.set_gizmo_suppressed(False)
+        else:
+            vp.update()
+            self._pump(4)
+            img = vp.grabFramebuffer()
+        self._pump(2)
+        self.assertFalse(img.isNull())
+        return img.convertToFormat(QtGui.QImage.Format_RGBA8888)
+
+    def _diff(self, first, second):
+        self.assertEqual(first.size(), second.size())
+        count = 0
+        for y in range(first.height()):
+            a = bytes(first.constScanLine(y))
+            b = bytes(second.constScanLine(y))
+            count += sum(a[x:x + 4] != b[x:x + 4]
+                         for x in range(0, first.width() * 4, 4))
+        return count
+
+    def _pixel(self, img, fx=0.47, fy=0.45):  # off the grid axes
+        color = img.pixelColor(int(img.width() * fx),
+                               int(img.height() * fy))
+        return color.red(), color.green(), color.blue()
+
+    def _screen(self, vp, world):
+        from PySide6 import QtCore, QtGui
+        proj, view = vp._matrices()
+        mapped = (proj * view).map(QtGui.QVector3D(*world))
+        return QtCore.QPoint(
+            int(round((mapped.x() + 1.0) / 2.0 * vp.width())),
+            int(round((1.0 - mapped.y()) / 2.0 * vp.height())))
+
+    def test_gui_add_types_controls_undo_and_no_ops(self):
+        from PySide6 import QtWidgets
+        scene = scene_mod.new_scene("C3 window")
+        box = scene_mod.new_object("box", name="Crate")
+        box["id"] = "crate"
+        scene["objects"].append(box)
+        window = self.MainWindow(scene=scene)
+        window.resize(1366, 768)
+        window.show()
+        self._pump()
+        try:
+            self.assertEqual(window._add_light_btn.text(), "Light")
+            self.assertEqual(
+                [window._add_light_actions[t].text()
+                 for t in ("sun", "point", "spot")],
+                ["Sun", "Point", "Spot"])
+            self.assertIn("1 objects · 3 lights",
+                          window._tri_label.text())
+            made = {}
+            for i, light_type in enumerate(("sun", "point", "spot")):
+                window._add_light_actions[light_type].trigger()
+                self._pump(3)
+                obj = scene_mod.find_object(window.scene,
+                                            window.selected_id)
+                made[light_type] = obj["id"]
+                self.assertEqual(obj["light"]["type"], light_type)
+                # Added lights never steal the migrated Key shadow.
+                self.assertFalse(obj["light"]["shadow"])
+                self.assertEqual(len(window._undo_stack), i + 1)
+                self.assertTrue(window._sections["light"].isVisible())
+                self.assertEqual(
+                    window._light_type_combo.currentData(), light_type)
+                rows = {k: v[1].isEnabled()
+                        for k, v in window._light_rows.items()}
+                self.assertEqual(rows["falloff"],
+                                 light_type != "sun")
+                self.assertEqual(rows["spot_angle"],
+                                 light_type == "spot")
+                self.assertTrue(rows["intensity"] and rows["radius"])
+            self.assertIn("1 objects · 6 lights",
+                          window._tri_label.text())
+            texts = [window._outliner.item(i).text()
+                     for i in range(window._outliner.count())]
+            self.assertTrue(any("(sun light)" in t for t in texts))
+            self.assertTrue(any("(spot light)" in t for t in texts))
+            # One undo step per finished number, on the spot.
+            spot = scene_mod.find_object(window.scene, made["spot"])
+            for key, value in (("intensity", 4.5), ("falloff", 1.0),
+                               ("radius", 20.0),
+                               ("spot_angle", 60.0),
+                               ("spot_blend", 0.5)):
+                before = len(window._undo_stack)
+                spin = window._light_spins[key]
+                spin.setValue(value)
+                spin.editingFinished.emit()
+                self.assertEqual(spot["light"][key], value, key)
+                self.assertEqual(len(window._undo_stack), before + 1,
+                                 key)
+            self.assertTrue(window._set_light_color("#ff2020"))
+            self.assertEqual(spot["light"]["color"], "#ff2020")
+            # No-ops write nothing and push nothing.
+            before_scene = copy.deepcopy(window.scene)
+            before = len(window._undo_stack)
+            self.assertFalse(window._on_light_spin_changed("intensity"))
+            self.assertFalse(window._set_light_color("#ff2020"))
+            self.assertFalse(window._set_light_color("not a color"))
+            self.assertFalse(window._on_light_type_changed(
+                window._light_type_combo.currentIndex()))
+            self.assertEqual(window.scene, before_scene)
+            self.assertEqual(len(window._undo_stack), before)
+            # Type switches keep every stored number; a row that
+            # does not apply is disabled and writes nothing.
+            window._light_type_combo.setCurrentIndex(
+                window._light_type_combo.findData("sun"))
+            self.assertEqual(spot["light"]["type"], "sun")
+            self.assertEqual(spot["light"]["spot_angle"], 60.0)
+            self.assertFalse(
+                window._light_rows["spot_angle"][1].isEnabled())
+            before = len(window._undo_stack)
+            window._light_spins["spot_angle"].setValue(10.0)
+            window._light_spins["spot_angle"].editingFinished.emit()
+            self.assertEqual(spot["light"]["spot_angle"], 60.0)
+            self.assertEqual(len(window._undo_stack), before)
+            window.undo()
+            spot = scene_mod.find_object(window.scene, made["spot"])
+            self.assertEqual(spot["light"]["type"], "spot")
+            self.assertEqual(spot["light"]["spot_angle"], 60.0)
+            # A light has no material, mesh, or shadow surface,
+            # and C3 has no shadow picker at all.
+            self.assertFalse(window._edit_material_btn.isEnabled())
+            self.assertFalse(window._cast_check.isEnabled())
+            self.assertFalse(window._receive_check.isEnabled())
+            self.assertFalse(window._mode_buttons["edit"].isEnabled())
+            self.assertEqual(window._material_name.text(),
+                             "No material")
+            boxes = [w.text() for w in
+                     window.findChildren(QtWidgets.QCheckBox)]
+            self.assertNotIn("Makes the shadows", boxes)
+            self.assertIn("no shadow picker yet",
+                          window._light_shadow_label.text())
+            self.assertIn("first visible light",
+                          window._light_shadow_label.text())
+            window._select("crate")
+            self.assertFalse(window._sections["light"].isVisible())
+            self.assertLessEqual(window.width(), 1366)
+            self.assertLessEqual(window.height(), 768)
+        finally:
+            window.close()
+            self._pump(3)
+
+    def test_gui_duplicate_delete_animation_and_undo(self):
+        spot = self._light("spot", "Stage",
+                           position=(-150.0, -300.0, 0.0),
+                           rotation=(90.0, 0.0, 0.0),
+                           intensity=3.0, spot_angle=70.0,
+                           spot_blend=0.2, shadow=True)
+        window = self.MainWindow(scene=self._scene([spot],
+                                                   ambient=0.05))
+        window.resize(1000, 700)
+        window.show()
+        self._pump()
+        try:
+            window._select("light-stage")
+            window._duplicate_selected()
+            copy_obj = scene_mod.find_object(window.scene,
+                                             window.selected_id)
+            self.assertNotEqual(copy_obj["id"], "light-stage")
+            self.assertEqual(copy_obj["name"], "Stage copy")
+            self.assertEqual(copy_obj["position"],
+                             [-120.0, -270.0, 0.0])
+            self.assertFalse(copy_obj["light"]["shadow"])
+            self.assertEqual(
+                {k: v for k, v in copy_obj["light"].items()
+                 if k != "shadow"},
+                {k: v for k, v in spot["light"].items()
+                 if k != "shadow"})
+            self.assertEqual(len(window._undo_stack), 1)
+            window.undo()
+            self.assertEqual(
+                len(scene_mod.light_objects(window.scene)), 1)
+            window.redo()
+            self.assertEqual(
+                len(scene_mod.light_objects(window.scene)), 2)
+            window._select(copy_obj["id"])
+            window._delete_selected()
+            self.assertEqual(
+                len(scene_mod.light_objects(window.scene)), 1)
+            # Animation keys the light like any object, and the
+            # sampled position is what shades.
+            window._select("light-stage")
+            window.set_frame(0)
+            window._add_key()
+            obj = scene_mod.find_object(window.scene, "light-stage")
+            obj["position"] = [150.0, -300.0, 0.0]
+            window.set_frame(24)
+            window._add_key()
+            keys = window.scene["animation"]["keys"]["light-stage"]
+            self.assertEqual(
+                [k[0] for k in keys["position"]], [0, 24])
+            vp = window._viewport
+            vp.set_camera_position((0.0, -500.0, 0.0), (0.0, 0.0, 0.0))
+            first = self._render(vp, frame=0)
+            last = self._render(vp, frame=24)
+            self.assertGreater(self._diff(first, last), 500)
+            # The cone really travelled: left brighter first,
+            # right brighter last.
+            self.assertGreater(sum(self._pixel(first, 0.38)),
+                               sum(self._pixel(first, 0.62)))
+            self.assertGreater(sum(self._pixel(last, 0.62)),
+                               sum(self._pixel(last, 0.38)))
+            window._select("light-stage")
+            window._delete_selected()
+            self.assertEqual(scene_mod.light_objects(window.scene),
+                             [])
+            self.assertNotIn("light-stage",
+                             window.scene["animation"]["keys"])
+            window.undo()
+            self.assertEqual(
+                len(scene_mod.light_objects(window.scene)), 1)
+            self.assertIn("light-stage",
+                          window.scene["animation"]["keys"])
+        finally:
+            window.close()
+            self._pump(3)
+
+    def test_sun_two_points_and_spot_pixels(self):
+        lights = [
+            self._light("sun", "Sun", position=(900.0, 900.0, 900.0),
+                        rotation=(90.0, 0.0, 0.0), intensity=0.7),
+            self._light("point", "Red",
+                        position=(-220.0, -260.0, 80.0),
+                        color="#ff0000", intensity=1.2),
+            self._light("point", "Blue",
+                        position=(220.0, -260.0, -80.0),
+                        color="#0040ff", intensity=1.2),
+            self._light("spot", "Green",
+                        position=(0.0, -320.0, 0.0),
+                        rotation=(90.0, 0.0, 0.0),
+                        color="#00ff40", intensity=1.5,
+                        spot_angle=55.0, spot_blend=0.3),
+        ]
+        vp = self._viewport()
+        try:
+            whole = self._render(vp, self._scene(lights, ambient=0.03))
+            self.assertIsNone(vp._shader_error)
+            self.assertIn(4, vp._pbr_programs)
+            # Removing any one of the four changes real pixels.
+            for i, light in enumerate(lights):
+                rest = [o for j, o in enumerate(lights) if j != i]
+                got = self._render(vp, self._scene(rest, ambient=0.03))
+                self.assertGreater(self._diff(whole, got), 500,
+                                   light["name"])
+            # Colours land where their lights are.
+            left = self._pixel(whole, 0.36, 0.42)
+            right = self._pixel(whole, 0.64, 0.58)
+            # Relative, because the white sun and green spot mix
+            # into both samples: the red side is still redder
+            # against blue than the blue side is.
+            self.assertGreater(left[0] - left[2], right[0] - right[2])
+            # A sun has direction, not a place: moving it across
+            # the scene changes no clean pixel, turning it does.
+            sun = [lights[0]]
+            near = self._render(vp, self._scene(sun))
+            moved = copy.deepcopy(sun)
+            moved[0]["position"] = [-5000.0, 4000.0, -3000.0]
+            self.assertEqual(
+                self._diff(near, self._render(vp, self._scene(moved))),
+                0)
+            turned = copy.deepcopy(sun)
+            turned[0]["rotation"] = [-90.0, 0.0, 0.0]
+            away = self._render(vp, self._scene(turned))
+            self.assertGreater(self._diff(near, away), 1000)
+            self.assertLess(sum(self._pixel(away)),
+                            sum(self._pixel(near)))
+        finally:
+            self._close_vp(vp)
+
+    def test_every_one_of_many_lights_contributes(self):
+        # Twenty point lights in a grid in front of the box, each
+        # modest enough that the total stays off the top of the
+        # tone curve. Hiding each one in turn must change the
+        # front face: a silently dropped array element, a cap,
+        # or an upload that stopped early fails here by name.
+        lights = []
+        for i in range(20):
+            lights.append(self._light(
+                "point", "P%02d" % i,
+                position=(-180.0 + (i % 5) * 90.0, -300.0,
+                          -120.0 + (i // 5) * 80.0),
+                intensity=0.28))
+        vp = self._viewport(192, 192)
+        try:
+            whole = self._render(vp, self._scene(lights))
+            self.assertIsNone(vp._shader_error)
+            self.assertIn(20, vp._pbr_programs)
+            self.assertEqual(vp.light_cost_info()["count"], 20)
+            for i, light in enumerate(lights):
+                fewer = copy.deepcopy(lights)
+                fewer[i]["visible"] = False
+                got = self._render(vp, self._scene(fewer))
+                self.assertGreater(self._diff(whole, got), 200,
+                                   light["name"])
+                self.assertLessEqual(sum(self._pixel(got)),
+                                     sum(self._pixel(whole)),
+                                     light["name"])
+            # And a count past that still compiles whole.
+            more = lights + [self._light(
+                "point", "Q%02d" % i,
+                position=(-150.0 + i * 30.0, -350.0, 160.0),
+                intensity=0.1) for i in range(12)]
+            got = self._render(vp, self._scene(more))
+            self.assertIsNone(vp._shader_error)
+            self.assertIn(32, vp._pbr_programs)
+            self.assertGreater(self._diff(whole, got), 200)
+        finally:
+            self._close_vp(vp)
+
+    def test_falloff_radius_and_spot_cone_pixels(self):
+        vp = self._viewport()
+        try:
+            point = self._light("point", "Lamp",
+                                position=(60.0, -300.0, 40.0),
+                                intensity=2.0)
+            flat = self._render(vp, self._scene([point]))
+            fallen = copy.deepcopy(point)
+            fallen["light"]["falloff"] = 2.0
+            dim = self._render(vp, self._scene([fallen]))
+            self.assertGreater(self._diff(flat, dim), 1000)
+            self.assertLess(sum(self._pixel(dim)),
+                            sum(self._pixel(flat)) - 30)
+            # Falloff 0 really is distance-free in strength: the
+            # same direction from much farther away keeps the
+            # centre close, where falloff 2 collapses it.
+            far = copy.deepcopy(point)
+            far["position"] = [600.0, -3000.0, 400.0]
+            far_img = self._render(vp, self._scene([far]))
+            self.assertGreater(sum(self._pixel(far_img)),
+                               sum(self._pixel(flat)) - 90)
+            # Radius softens: with falloff on, a big source has a
+            # longer effective distance and a wider highlight.
+            big = copy.deepcopy(fallen)
+            big["light"]["radius"] = 250.0
+            big["light"]["intensity"] = 8.0
+            small = copy.deepcopy(fallen)
+            small["light"]["intensity"] = 8.0
+            small_img = self._render(vp, self._scene([small]))
+            big_img = self._render(vp, self._scene([big]))
+            self.assertGreater(self._diff(small_img, big_img), 1000)
+            self.assertLess(sum(self._pixel(big_img)),
+                            sum(self._pixel(small_img)))
+            # Spot: aimed at the box it lights a cone, wider
+            # reaches farther, blend softens the edge, and aimed
+            # away it lights nothing.
+            spot = self._light("spot", "Stage",
+                               position=(0.0, -320.0, 0.0),
+                               rotation=(90.0, 0.0, 0.0),
+                               intensity=3.0, spot_angle=25.0,
+                               spot_blend=0.0)
+            narrow = self._render(vp, self._scene([spot],
+                                                  ambient=0.04))
+            wide_obj = copy.deepcopy(spot)
+            wide_obj["light"]["spot_angle"] = 100.0
+            wide = self._render(vp, self._scene([wide_obj],
+                                                ambient=0.04))
+            self.assertGreater(sum(self._pixel(narrow)),
+                               sum(self._pixel(narrow, 0.30)) + 30)
+            self.assertGreater(self._diff(narrow, wide), 1000)
+            self.assertGreater(sum(self._pixel(wide, 0.30)),
+                               sum(self._pixel(narrow, 0.30)) + 20)
+            soft_obj = copy.deepcopy(spot)
+            soft_obj["light"]["spot_angle"] = 60.0
+            soft_obj["light"]["spot_blend"] = 1.0
+            hard_obj = copy.deepcopy(soft_obj)
+            hard_obj["light"]["spot_blend"] = 0.0
+            self.assertGreater(self._diff(
+                self._render(vp, self._scene([hard_obj],
+                                             ambient=0.04)),
+                self._render(vp, self._scene([soft_obj],
+                                             ambient=0.04))), 500)
+            away_obj = copy.deepcopy(spot)
+            away_obj["rotation"] = [-90.0, 0.0, 0.0]
+            away = self._render(vp, self._scene([away_obj],
+                                                ambient=0.04))
+            none = self._render(vp, self._scene([], ambient=0.04))
+            self.assertEqual(self._pixel(away), self._pixel(none))
+            self.assertLess(sum(self._pixel(away)),
+                            sum(self._pixel(narrow)) - 30)
+            closed = copy.deepcopy(spot)
+            closed["light"]["spot_angle"] = 0.0
+            self.assertEqual(
+                self._pixel(self._render(
+                    vp, self._scene([closed], ambient=0.04)), 0.35),
+                self._pixel(none, 0.35))
+        finally:
+            self._close_vp(vp)
+
+    def test_icons_pick_gizmo_drag_and_clean_render(self):
+        from PySide6 import QtCore
+        from PySide6.QtTest import QTest
+        # Intensity 0: the icon is the only thing this light can
+        # draw, so clean renders must not move when it moves.
+        lamp = self._light("spot", "Lamp",
+                           position=(0.0, -260.0, 60.0),
+                           rotation=(90.0, 0.0, 0.0),
+                           intensity=0.0, spot_angle=50.0)
+        sun = self._light("sun", "Sun",
+                          position=(-180.0, -260.0, 140.0),
+                          rotation=(90.0, 0.0, 0.0), intensity=0.0)
+        point = self._light("point", "Bulb",
+                            position=(180.0, -260.0, -60.0),
+                            intensity=0.0)
+        window = self.MainWindow(
+            scene=self._scene([lamp, sun, point], ambient=0.25))
+        window.resize(1000, 700)
+        window.show()
+        self._pump()
+        try:
+            vp = window._viewport
+            vp.set_camera_position((0.0, -500.0, 0.0), (0.0, 0.0, 0.0))
+            self._pump()
+            live = self._render(vp, clean=False)
+            clean = self._render(vp, clean=True)
+            self.assertGreater(self._diff(live, clean), 100)
+            # Each type draws its own icon geometry.
+            verts = vp._light_icon_vertices()
+            self.assertGreater(len(verts), 500)
+            for light in (lamp, sun, point):
+                only = self._scene([light], ambient=0.25)
+                vp.set_scene(only)
+                vp.set_camera_position((0.0, -500.0, 0.0),
+                                       (0.0, 0.0, 0.0))
+                self.assertGreater(len(vp._light_icon_vertices()), 100,
+                                   light["name"])
+            window.scene = self._scene([lamp, sun, point],
+                                       ambient=0.25)
+            window._apply_scene_to_ui()
+            vp.set_camera_position((0.0, -500.0, 0.0), (0.0, 0.0, 0.0))
+            self._pump()
+            # The icon picks over the geometry behind it, by a
+            # real click as well as by the pick call.
+            px = self._screen(vp, lamp["position"])
+            self.assertEqual(vp.pick(px.x(), px.y()), "light-lamp")
+            QTest.mouseClick(vp, QtCore.Qt.LeftButton,
+                             QtCore.Qt.NoModifier, px, 30)
+            self._pump(3)
+            self.assertEqual(window.selected_id, "light-lamp")
+            # The ordinary gizmo drags it: X handle, one undo.
+            from light_engine.viewport import gizmo_size
+            center = vp._gizmo_center()
+            size = gizmo_size(vp.distance)
+            start = self._screen(
+                vp, (center[0] + 0.5 * size, center[1], center[2]))
+            end = self._screen(
+                vp, (center[0] + 0.5 * size + 80.0, center[1],
+                     center[2]))
+            self.assertEqual(vp.pick_gizmo(start.x(), start.y()),
+                             ("x", "move"))
+            before = len(window._undo_stack)
+            QTest.mousePress(vp, QtCore.Qt.LeftButton,
+                             QtCore.Qt.NoModifier, start, 30)
+            QTest.mouseMove(vp, end, 30)
+            QTest.mouseRelease(vp, QtCore.Qt.LeftButton,
+                               QtCore.Qt.NoModifier, end, 30)
+            self._pump(3)
+            moved = scene_mod.find_object(window.scene, "light-lamp")
+            self.assertGreater(moved["position"][0], 40.0)
+            self.assertAlmostEqual(moved["position"][1], -260.0,
+                                   places=6)
+            self.assertEqual(len(window._undo_stack), before + 1)
+            # Clean means clean: an intensity-0 light in a new
+            # place changes no pixel of a full-quality render,
+            # while the live view shows its icon move.
+            clean_moved = self._render(vp, clean=True)
+            self.assertEqual(self._diff(clean, clean_moved), 0)
+            self.assertGreater(
+                self._diff(live, self._render(vp, clean=False)), 50)
+            # A frame render to disk is clean the same way.
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "frame.png")
+                self.assertTrue(window.render_frame_to(0, path))
+                from PySide6 import QtGui
+                disk = QtGui.QImage(path).convertToFormat(
+                    QtGui.QImage.Format_RGBA8888)
+            self.assertEqual(disk.size(), clean.size())
+            self.assertEqual(self._diff(clean, disk), 0)
+        finally:
+            window.close()
+            self._pump(3)
+
+    def test_zero_hidden_measured_cost_and_card_failure(self):
+        vp = self._viewport(256, 256)
+        try:
+            none = self._render(vp, self._scene([], ambient=0.3))
+            self.assertIsNone(vp._shader_error)
+            self.assertIn(0, vp._pbr_programs)
+            self.assertGreater(sum(self._pixel(none)), 30)
+            self.assertEqual(vp.light_cost_info()["count"], 0)
+            self.assertIsNone(vp.light_cost_info()["warning"])
+            lamp = self._light("point", "Lamp", intensity=2.0)
+            lamp["visible"] = False
+            hidden = self._render(vp, self._scene([lamp],
+                                                  ambient=0.3))
+            self.assertEqual(self._diff(none, hidden), 0)
+            lamp["visible"] = True
+            lit = self._render(vp, self._scene([lamp], ambient=0.3))
+            self.assertGreater(self._diff(none, lit), 1000)
+            for _ in range(10):
+                if vp.light_cost_info()["last_frame_ms"] is not None:
+                    break
+                vp.update()
+                self._pump(3)
+            info = vp.light_cost_info()
+            self.assertEqual(info["count"], 1)
+            self.assertEqual(info["measured_count"], 1)
+            self.assertIsNotNone(info["last_frame_ms"])
+            self.assertGreater(info["frame_budget_ms"], 0)
+            # The warning is a measurement, not a count: fast is
+            # quiet, the same count measured heavy says so and
+            # says every light is still drawn, and a stale count
+            # says nothing.
+            vp._last_light_frame_ms = 1.0
+            self.assertIsNone(vp.light_cost_info()["warning"])
+            vp._last_light_frame_ms = 1000.0
+            warning = vp.light_cost_info()["warning"]
+            self.assertIn("1 light on", warning)
+            self.assertIn("1000.0 ms", warning)
+            self.assertIn("Every light is still being drawn", warning)
+            vp._last_light_frame_count = 9
+            self.assertIsNone(vp.light_cost_info()["warning"])
+            # A card that cannot link a count: plain words, no
+            # light dropped or changed, modelling still there,
+            # and another count recovers.
+            many = [self._light("point", "F%02d" % i,
+                                position=(i * 10.0, -300.0, 0.0),
+                                intensity=0.2) for i in range(7)]
+            scene = self._scene(many, ambient=0.2)
+            before = copy.deepcopy(scene)
+            real = shaders.compile_pbr_lite
+            vp._show_shader_error = lambda: None
+            shaders.compile_pbr_lite = lambda count: (
+                _ for _ in ()).throw(shaders.ShaderError(
+                    "too many uniforms"))
+            try:
+                self._render(vp, scene)
+            finally:
+                shaders.compile_pbr_lite = real
+            self.assertIn("could not build the shaded renderer "
+                          "for 7 visible lights", vp._shader_error)
+            self.assertIn("No lights were dropped or changed",
+                          vp._shader_error)
+            self.assertIn("too many uniforms", vp._shader_error)
+            self.assertEqual(scene, before)
+            self.assertEqual(vp.light_cost_info()["count"], 7)
+            self._render(vp, self._scene(many[:2], ambient=0.2))
+            self.assertIsNone(vp._shader_error)
+        finally:
+            self._close_vp(vp)
+        # The window shows the measured cost in the Light section.
+        window = self.MainWindow(scene=self._scene(
+            [self._light("point", "Lamp", intensity=1.0)],
+            ambient=0.2))
+        window.resize(1000, 700)
+        window.show()
+        self._pump()
+        try:
+            window._select("light-lamp")
+            vp = window._viewport
+            vp._last_light_frame_ms = 1000.0
+            vp._last_light_frame_count = 1
+            window._refresh_light_cost()
+            self.assertTrue(window._light_cost_label.isVisible())
+            self.assertIn("1000.0 ms",
+                          window._light_cost_label.text())
+            vp._last_light_frame_ms = 2.0
+            window._refresh_light_cost()
+            self.assertIn("2.0 ms", window._light_cost_label.text())
+        finally:
+            window.close()
+            self._pump(3)
+
+    def test_one_shadow_map_designated_then_fallback(self):
+        vp = self._viewport(480, 360)
+        try:
+            scene = scene_mod.load_scene(str(EXAMPLE))
+            camera = (-350.0, -350.0, 250.0)
+            target = (0.0, 0.0, 60.0)
+            on = self._render(vp, scene, camera=camera, target=target)
+            self.assertEqual(vp._shadow_light()["id"], "light-key")
+            no_cast = copy.deepcopy(scene)
+            for obj in scene_mod.geometry_objects(no_cast):
+                obj["cast_shadow"] = False
+            off = self._render(vp, no_cast, camera=camera,
+                               target=target)
+            self.assertGreater(self._diff(on, off), 100)
+            # Key hidden: no picker, no second map, the first
+            # visible light takes the one map over and its shadow
+            # is real pixels too.
+            fallback = copy.deepcopy(scene)
+            scene_mod.find_object(fallback,
+                                  "light-key")["visible"] = False
+            got = self._render(vp, fallback, camera=camera,
+                               target=target)
+            self.assertEqual(vp._shadow_light()["id"], "light-fill")
+            bare = copy.deepcopy(fallback)
+            for obj in scene_mod.geometry_objects(bare):
+                obj["cast_shadow"] = False
+            self.assertGreater(
+                self._diff(got, self._render(vp, bare, camera=camera,
+                                             target=target)), 50)
+            # A sun can own the map when it is the designated
+            # light a scene carries.
+            sunny = copy.deepcopy(scene)
+            key = scene_mod.find_object(sunny, "light-key")
+            key["light"]["type"] = "sun"
+            key["rotation"] = [45.0, 0.0, -45.0]
+            sun_on = self._render(vp, sunny, camera=camera,
+                                  target=target)
+            self.assertIsNone(vp._shader_error)
+            self.assertEqual(vp._shadow_light()["id"], "light-key")
+            sun_bare = copy.deepcopy(sunny)
+            for obj in scene_mod.geometry_objects(sun_bare):
+                obj["cast_shadow"] = False
+            self.assertGreater(
+                self._diff(sun_on,
+                           self._render(vp, sun_bare, camera=camera,
+                                        target=target)), 50)
+        finally:
+            self._close_vp(vp)
 
 
 if __name__ == "__main__":

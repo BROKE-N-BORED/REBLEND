@@ -134,8 +134,10 @@ given, the example tabletop scene opens.
   edit overlay, gizmo, and particles stay in every view, in Object
   and Edit mode alike. The view is never saved into the scene, and
   renders and exports always use full Shaded quality.
-- Add panel: add a primitive or an emitter (fire preset by default).
-  Inspector: collapsible sections (Object, Transform, Physics) with
+- Add panel: add a primitive, an emitter (fire preset by default),
+  or a light (Sun, Point, or Spot, below).
+  Inspector: collapsible sections (Object, Transform, Light for a light,
+  Emitter for an emitter, Physics) with
   a plain-words line under every field, plus a one-line material
   summary (style swatch + name) and an Edit material button; the
   Transform rows carry X/Y/Z axis labels. Materials live on the
@@ -228,6 +230,46 @@ given, the example tabletop scene opens.
   are warned about; .obj rotation, alpha cutoff, and glow strength
   above 1 ride in comments Reblend reads back but other tools may
   ignore; procedural styles themselves do not export as pictures.
+- Lights (C3), from the Light button in the Add panel: Sun, Point,
+  or Spot. A light is a real object in the object list. Click its
+  icon in the viewport or its row in the list, then move, rotate,
+  duplicate, delete, rename, or animate it with the same gizmo,
+  inspector, and timeline as anything else. A sun shines one way
+  everywhere and has no distance, a point shines every way from one
+  spot, and a spot shines in a cone. Rotation aims a sun or a spot:
+  at zero rotation a light shines straight down. The Light section
+  in the inspector carries the type, colour, intensity, falloff,
+  radius, and, for a spot, the cone angle and edge blend, each with
+  a plain-words line under it. Switching type keeps every stored
+  number. Falloff 0 never fades with distance, 2 fades the way real
+  light does, and more fades faster; the reference distance is
+  100 cm. Radius is how big the light itself is: 0 is a hard point,
+  and bigger softens the near falloff and the highlight. Intensity,
+  falloff, and radius have no top end in Reblend, and there is no
+  limit on how many lights a scene may carry. Every visible light
+  is sent to the graphics card. If the card itself cannot build a
+  renderer for that many lights, Reblend says so in plain words and
+  drops or changes no light; delete a light to try another
+  count, or keep working in a modelling view. The Light section
+  shows what the last shaded frame really measured on this machine,
+  and warns only when that measured frame was heavy. Nothing is
+  blocked for it. Light icons are viewport furniture only: renders,
+  frame exports, and video never include them. An older scene's Key,
+  Fill, and Rim become point light objects with their exact places,
+  colours, and strengths and no distance falloff, so the scene looks
+  the same as it did; ambient light stays a scene setting, because
+  it has no place to select or move. Deleting every light sticks,
+  and a scene with no visible lights still renders its ambient and
+  environment light. Honest limits: one light makes the shadows for
+  now, the Key light an older scene came with or another designated
+  light, and if no designated light is visible the first visible
+  light makes them. There is no shadow picker yet, no shadow per
+  light, no area light, and no exposure control in this step. The
+  shadow is still the existing single shadow map, so a spot does not
+  get a cone-shaped shadow map of its own. Lights do not export to
+  .obj or .glb: those exports carry geometry, and every skipped
+  light is named in a warning instead of dropped in silence.
+  Imported .glb lights are still skipped with a warning too.
 - Timeline: Play / Pause, scrub the slider, Add key / Delete key store
   the selected object's transform at the current frame.
 - File menu: New, Open, Save, Import mesh (.obj / .glb), Export mesh,
@@ -270,8 +312,19 @@ given, the example tabletop scene opens.
 ## Scene format
 
 Scenes are JSON files: objects (shape, size, position, rotation, scale,
-material), cameras (name, position, look at), lights (key / fill / rim /
-ambient), and animation (frames per second, end frame, keyframes).
+material), cameras (name, position, look at), ambient light, and
+animation (frames per second, end frame, keyframes). Real lights (C3)
+are objects of kind `light`, with the ordinary name, position, rotation,
+scale, and visibility plus a `light` entry: type (sun / point / spot),
+colour, intensity, falloff, radius, spot angle, spot blend, and the
+internal designated-shadow flag. Every field is always stored, so
+switching type loses no number. Ambient is the sole entry in the
+top-level `lights` list, because it has no place to select or move. An
+older scene's key / fill / rim entries migrate once into point light
+objects with their exact places, colours, and strengths, no distance
+falloff, and the Key designated for the one shadow; a missing slot stays
+missing, ambient alone means deleted lights stay deleted, and stale
+legacy entries beside real light objects are never migrated again.
 Shapes: box, sphere, cylinder, cone, torus, plane. Materials carry a
 base color, roughness, metalness, and one procedural texture style
 (none, or a style from the material library: 20 styles in 6 families —
@@ -332,9 +385,15 @@ viewport until the dropdown closes or a pick applies.
 
 ## Budgets
 
-The status line shows the object count and triangle count. Past a soft
-100,000-triangle budget a warning appears. Nothing is ever blocked for
-size: the warning is information only.
+The status line shows the object, light, and triangle counts. Past a
+soft 100,000-triangle budget a warning appears. Nothing is ever blocked
+for size: the warning is information only. There is no limit on lights
+in Reblend either. The Light section shows the last shaded frame's real
+measured time on this machine and warns only when that measured frame
+ran over the 24 fps budget; every visible light is still drawn. If the
+graphics card itself cannot build a renderer for a light count, Reblend
+says so in plain words, drops or changes no light, and modelling views
+keep working.
 
 ## Tests
 
@@ -351,7 +410,7 @@ and the rest run.
 too big under load (a Qt test process grows about 50 MB per test and
 gets killed), so each group runs in its own process and the script
 fails if any group fails. The groups are A2/B2 (headless) and A1/C1/C2/
-C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b/C33a/C33b/C34a/C34b/C35a/C35b/C36a/C36b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests, MeshEditTests, ShadingModeTests, MeshConstructionTests, MeshPrecisionTests, and ImageMapTests ride in A2. The suite holds 796 tests. The drag
+C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b/C33a/C33b/C34a/C34b/C35a/C35b/C36a/C36b/C37a/C37b/C38a/C38b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests, MeshEditTests, ShadingModeTests, MeshConstructionTests, MeshPrecisionTests, ImageMapTests, and LightObjectTests ride in A2. The suite holds 826 tests. The drag
 tests run as two method lists (D1/D2) for the same reason. C25
 (QtPieMenu) was retired in R2 — the wheel replaces the pie menu.
 CI runs the
