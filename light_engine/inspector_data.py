@@ -492,13 +492,15 @@ LIGHT_HELP = {
                   "0 is a closed cone and 180 is a half ball.",
     "spot_blend": "How much of the cone edge fades instead of "
                   "cutting. 0 is a hard edge, 1 fades all the way.",
-    # C3 has no shadow picker (that is C5). This line only says
-    # what the one shadow map already does.
-    "shadow": "One light makes the shadows for now: the Key "
-              "light an older scene came with, or another "
-              "designated light. If no designated light is "
-              "visible, the first visible light makes them. "
-              "There is no shadow picker yet.",
+    "shadow": "Lets this light make shadows when it is the "
+              "scene shadow light below.",
+    "shadow_picker": "One light makes the scene shadows. It must "
+                     "be visible with Cast shadow on; every other "
+                     "light still lights the scene.",
+    "shadow_bias": "Shadow cleanup for this light. 1 is the "
+                   "normal setting. Higher can remove stripes "
+                   "but may lift shadows away from contact; "
+                   "lower keeps contact tighter.",
     "direction": "Rotation above aims this light. At zero "
                  "rotation it shines straight down, along its "
                  "local minus Z.",
@@ -540,6 +542,10 @@ LIGHT_UI = (
      "types": ("spot",),
      "low": 0.0, "high": 1.0, "step": 0.05,
      "decimals": 3, "suffix": "", "help": "spot_blend"},
+    {"key": "shadow_bias", "label": "Shadow bias",
+     "types": ("sun", "point", "spot"),
+     "low": 0.0, "high": 1000000000.0, "step": 0.1,
+     "decimals": 3, "suffix": "", "help": "shadow_bias"},
 )
 
 

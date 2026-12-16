@@ -2121,10 +2121,22 @@ class MainWindow(QtWidgets.QMainWindow):
             help_label = _help_label(LIGHT_HELP[entry["help"]])
             body.addWidget(help_label)
             self._light_rows[key] = (label, spin, help_label)
-        # No shadow picker in C3 (C5 owns choosing one): this
-        # plain line only says what the one shadow map does.
+        # C5: this light's own Cast shadow switch, then the
+        # scene-level picker for the one map. Both live here so
+        # the whole shadow choice is in one place.
+        self._light_shadow_check = QtWidgets.QCheckBox("Cast shadow")
+        self._light_shadow_check.toggled.connect(
+            self._on_light_shadow_changed)
+        body.addWidget(self._light_shadow_check)
         self._light_shadow_label = _help_label(LIGHT_HELP["shadow"])
         body.addWidget(self._light_shadow_label)
+        body.addWidget(QtWidgets.QLabel("Scene shadow light"))
+        self._shadow_light_combo = QtWidgets.QComboBox()
+        self._shadow_light_combo.setMinimumWidth(80)
+        self._shadow_light_combo.currentIndexChanged.connect(
+            self._on_shadow_light_changed)
+        body.addWidget(self._shadow_light_combo)
+        body.addWidget(_help_label(LIGHT_HELP["shadow_picker"]))
         # The measured light cost (C3), when the viewport can
         # say what the lights really cost on this machine. A
         # measurement, never a cap: hidden while there is
@@ -2549,7 +2561,38 @@ class MainWindow(QtWidgets.QMainWindow):
             applies = light_type in entry["types"]
             for widget in self._light_rows[key]:
                 widget.setEnabled(applies)
+        self._light_shadow_check.setChecked(bool(params["shadow"]))
+        self._refresh_shadow_light_picker()
         self._refresh_light_cost()
+
+    def _refresh_shadow_light_picker(self):
+        """Rebuild the scene picker from every light, in scene
+        order. Hidden and unchecked lights stay pickable and say
+        why they cannot cast yet; no light is silently omitted.
+        Called with _refreshing on by the inspector refresh."""
+        combo = self._shadow_light_combo
+        combo.clear()
+        combo.addItem("No shadow light", None)
+        for obj in light_objects(self.scene):
+            params = self._light_params(obj)
+            notes = []
+            if obj.get("visible", True) is False:
+                notes.append("hidden")
+            if not params["shadow"]:
+                notes.append("cast off")
+            label = obj["name"] + (f" ({', '.join(notes)})"
+                                   if notes else "")
+            combo.addItem(label, obj["id"])
+        wanted = self.scene.get("shadow_light_id")
+        index = combo.findData(wanted)
+        # A stale hand-built id is not a row; showing No shadow
+        # light would lie because the renderer uses the old
+        # fallback, so show that fallback light when there is one.
+        if index < 0:
+            from .scene import designated_shadow_light
+            chosen = designated_shadow_light(self.scene)
+            index = combo.findData(chosen["id"]) if chosen else 0
+        combo.setCurrentIndex(max(0, index))
 
     def _light_cost(self):
         """(plain words, heavy) for what the lights measured on
@@ -4700,14 +4743,11 @@ class MainWindow(QtWidgets.QMainWindow):
     def _add_light(self, light_type):
         """Add one light (C3), selected, as one undo step. The
         scene owns what a new light starts as; the window only
-        names it the way the other Add buttons name theirs, and
-        keeps it from stealing the shadows: a light added to a
-        scene that already has lights starts with its shadow
-        off, whatever the new-light default is, so the one
-        shadow map stays where it was. C3 has no shadow picker;
-        C5 owns choosing one. The first light in a scene keeps the
-        default. Returns the light, or None for a type the menu
-        never offers."""
+        names it the way the other Add buttons name theirs. It
+        starts able to cast, but the C5 picker id does not move,
+        so it cannot steal the one map. The first light in an
+        otherwise lightless scene is designated. Returns the
+        light, or None for a type the menu never offers."""
         labels = dict(LIGHT_TYPE_DISPLAY)
         if light_type not in labels:
             return None
@@ -4715,9 +4755,10 @@ class MainWindow(QtWidgets.QMainWindow):
         obj = new_light(
             light_type,
             name=f"{labels[light_type]} {len(self.scene['objects']) + 1}")
-        if light_objects(self.scene):
-            obj["light"]["shadow"] = False
+        first = not light_objects(self.scene)
         self.scene["objects"].append(obj)
+        if first:
+            self.scene["shadow_light_id"] = obj["id"]
         self._select(obj["id"])
         self._refresh_counts()
         self._viewport.refresh()
@@ -4731,16 +4772,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._push_undo()
         copy_obj = scene_copy(obj)
         if _is_light(obj):
-            # C3: the copy is a whole light with a light's own
-            # new id, and its shadow starts off. One shadow map
-            # follows one light, so a copy that kept the flag
-            # would only make which light makes the shadows a
-            # matter of list order. C3 has no shadow picker;
-            # C5 owns choosing one.
+            # The copy is a whole light with its own new id,
+            # Cast shadow and bias included. The picker still
+            # names the original id, so the copy cannot steal
+            # the map until the user picks it.
             copy_obj["id"] = new_light(
                 self._light_params(obj)["type"])["id"]
             copy_obj["light"] = self._light_params(obj)
-            copy_obj["light"]["shadow"] = False
         else:
             copy_obj["id"] = new_object(obj["shape"])["id"]
         copy_obj["name"] = obj["name"] + " copy"
@@ -4757,6 +4795,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self._viewport.exit_edit_mode()
         self._push_undo()
+        if self.scene.get("shadow_light_id") == self.selected_id:
+            self.scene["shadow_light_id"] = None
         self.scene["objects"] = [o for o in self.scene["objects"]
                                  if o["id"] != self.selected_id]
         anim_keys = self.scene["animation"]["keys"]
@@ -4777,6 +4817,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._push_undo()
             obj["name"] = name
             self._refresh_outliner()
+            if _is_light(obj):
+                self._refreshing = True
+                self._refresh_shadow_light_picker()
+                self._refreshing = False
 
     def _arm_live_edit(self):
         # Snapshot the pre-edit scene once per edit gesture. Called from
@@ -4862,6 +4906,38 @@ class MainWindow(QtWidgets.QMainWindow):
             return False
         self._arm_live_edit()
         self._stored_light_params(obj)[key] = value
+        self._viewport.update()
+        return True
+
+    def _on_light_shadow_changed(self, checked):
+        """This light's Cast shadow switch: one undo step. The
+        designation is retained while off, so rechecking the
+        designated light restores its shadows."""
+        if self._refreshing:
+            return False
+        obj = self._selected_light()
+        if obj is None or bool(self._light_params(obj)["shadow"]) == bool(checked):
+            return False
+        self._push_undo()
+        self._stored_light_params(obj)["shadow"] = bool(checked)
+        self._refresh_inspector()
+        self._viewport.update()
+        return True
+
+    def _on_shadow_light_changed(self, index):
+        """Pick the scene's one shadow light, or None: one undo
+        step, no step for the choice already stored."""
+        if self._refreshing or index < 0:
+            return False
+        wanted = self._shadow_light_combo.itemData(index)
+        if wanted is not None and not any(
+                o["id"] == wanted for o in light_objects(self.scene)):
+            return False
+        if self.scene.get("shadow_light_id") == wanted:
+            return False
+        self._push_undo()
+        self.scene["shadow_light_id"] = wanted
+        self._refresh_inspector()
         self._viewport.update()
         return True
 

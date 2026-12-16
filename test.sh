@@ -51,7 +51,8 @@ run "A2 headless" \
   test_light_engine.ImageMapTests \
   test_light_engine.LightObjectTests \
   test_light_engine.ShadowFilterTests \
-  test_light_engine.ShadowBiasTests
+  test_light_engine.ShadowBiasTests \
+  test_light_engine.ShadowPickerTests
 run "B2 headless" \
   test_light_engine.ObjImportTests test_light_engine.GlbImportTests \
   test_light_engine.ObjExportTests test_light_engine.GlbExportTests \
@@ -211,6 +212,12 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
   run "C41b QtShadowSnap remaining 2" \
     test_light_engine.QtShadowSnapTests.test_48_frame_playback_static_crop_does_not_shimmer \
     test_light_engine.QtShadowSnapTests.test_moving_edge_tracks_object_and_shadows_off
+  run "C42a QtShadowPickerCache first 2" \
+    test_light_engine.QtShadowPickerCacheTests.test_picker_direction_unchecked_hidden_and_l3 \
+    test_light_engine.QtShadowPickerCacheTests.test_static_cache_and_every_depth_invalidation
+  run "C42b QtShadowPickerCache remaining 2" \
+    test_light_engine.QtShadowPickerCacheTests.test_animation_quality_bias_and_old_scene \
+    test_light_engine.QtShadowPickerCacheTests.test_gui_1366_picker_checkbox_bias_undo_duplicate_delete
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

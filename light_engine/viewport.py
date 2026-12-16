@@ -647,6 +647,11 @@ class Viewport(QOpenGLWidget):
         self._shadow_filter, self._shadow_filter_reason = \
             probe_shadow_filter()
         self._shadow_comparison_failed = False
+        # C5 static cache: the exact depth-input signature the
+        # current texture was rendered from, plus a measured count
+        # of real depth passes. None is dirty.
+        self._shadow_cache_key = None
+        self._shadow_render_count = 0
         # Frame stats (UI10) + self-tuning quality (UI11).
         # _frame_times holds the last FRAME_STATS_WINDOW paint costs
         # in ms. _skip_next_frame_time drops the first paint after a
@@ -793,6 +798,7 @@ class Viewport(QOpenGLWidget):
         # A new scene invalidates a preview (UI12): the previewed
         # object belongs to the old scene.
         self._material_preview = None
+        self._shadow_cache_key = None
         self._drop_vbos()
         # A new scene has its own load: the old scene's frame times
         # and tuner streaks describe nothing about it, so they go —
@@ -845,8 +851,9 @@ class Viewport(QOpenGLWidget):
     def _shadow_light(self, lights=None):
         """The designated shadow light when it is visible, else
         None. scene.py's ``shadow_light`` decides which light is
-        designated (first visible shadow flag, else its documented
-        first-visible fallback); intersecting it with the lights
+        designated and eligible (C5 picker, visible, Cast shadow
+        on; old scenes migrate through the C3 fallback);
+        intersecting it with the lights
         being shaded keeps the shadow index and the map on the
         same light."""
         if lights is None:
@@ -1639,6 +1646,7 @@ class Viewport(QOpenGLWidget):
             except Exception:
                 pass
             self._shadow_tex = None
+        self._shadow_cache_key = None
         # Render scale (UI11): the scaled FBO + blit program have no
         # destroy() in this build — dropping the references frees
         # them. The blit VAO does have one.
@@ -2567,10 +2575,9 @@ class Viewport(QOpenGLWidget):
             self._target_size = (max(1, self.width()),
                                  max(1, self.height()))
         # Shadow pass first (T5): the scene from the shadow light into
-        # the depth map. It runs on every Shaded paint, which is
-        # also every scene change — Qt only repaints when something
-        # asked for one — and it costs one more draw of the scene's
-        # triangles. The modelling modes (SHD) read no shadow map,
+        # the depth map, only when C5's depth-input signature is
+        # dirty. A static shaded scene therefore re-renders it zero
+        # times per frame. The modelling modes (SHD) read no shadow map,
         # so they skip the pass outright; that is most of why they
         # are fast on a heavy scene.
         light_space = None
@@ -2580,7 +2587,9 @@ class Viewport(QOpenGLWidget):
             # no map is rendered and the shaded pass is unshadowed.
             light_space = self._light_space_matrix()
             if light_space is not None:
-                self._render_shadow_map(gl, light_space)
+                self._render_shadow_map_if_dirty(gl, light_space)
+            else:
+                self._shadow_cache_key = None
         gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
         proj, view = self._matrices()
         self._draw_grid(gl, proj, view)
@@ -2946,6 +2955,10 @@ class Viewport(QOpenGLWidget):
              if shadow is not None and obj.get("id") == shadow.get("id")),
             -1)
         _set_scalar(self._gl, prog, "uShadowLightIndex", shadow_index)
+        _set_scalar(self._gl, prog, "uShadowBias",
+                    self._light_number(
+                        self._light_data(shadow).get("shadow_bias", 1.0),
+                        1.0, 0.0) if shadow is not None else 1.0)
         for i, obj in enumerate(lights):
             sampled = self._sampled_light(obj)
             data = self._light_data(obj)
@@ -2992,6 +3005,7 @@ class Viewport(QOpenGLWidget):
         and _shadow_error says why in plain words.
         """
         gl = self._gl
+        self._shadow_cache_key = None
         self._shadow_comparison_failed = False
         try:
             tex = QOpenGLTexture(QOpenGLTexture.Target2D)
@@ -3067,6 +3081,7 @@ class Viewport(QOpenGLWidget):
                 pass
             self._shadow_tex = None
         self._shadow_size = size
+        self._shadow_cache_key = None
         if size is None:
             self._shadow_error = None
             return
@@ -3115,8 +3130,8 @@ class Viewport(QOpenGLWidget):
         scene centre (C3), so a centre that moves still turns that
         approximation; snapping removes the texel-grid shimmer, it
         does not invent a cube map. This is still one
-        ortho map -- no picker, cache, cube map, or perspective
-        spot map is smuggled in here. A spot pointed wholly away
+        ortho map -- C5 chooses and caches this light, but no cube
+        map or perspective spot map is smuggled in here. A spot pointed wholly away
         from the geometry has no positive depth range and returns
         None instead of an inside-out projection."""
         obj = self._shadow_light()
@@ -3196,6 +3211,56 @@ class Viewport(QOpenGLWidget):
         proj = QtGui.QMatrix4x4()
         proj.ortho(left, right, bottom, top, near, far)
         return proj * view
+
+    def shadow_cache_info(self):
+        """(real depth passes rendered, whether a map is cached)."""
+        return self._shadow_render_count, self._shadow_cache_key is not None
+
+    def _shadow_depth_key(self, light_space):
+        """Every input the depth pass actually reads (C5), and no
+        shading-only input.
+
+        The snapped light matrix captures the designated light's
+        type and sampled transform plus the whole geometry AABB
+        (including hidden and non-casting bounds, exactly as
+        _scene_aabb reads them). Each included caster contributes
+        its id, mesh key, live VBO/VAO objects, draw count/mode,
+        and sampled model matrix, so primitive parameters, inline
+        mesh edits and buffer rebuilds, another mesh file,
+        transforms, animation, visibility, Cast shadow, additions
+        and deletions all dirty the map. Map size and filter are
+        included although rebuilding also clears the key.
+
+        Materials are deliberately absent: DEPTH_VERT/FRAG read
+        position only, with no alpha test, so colour, maps, alpha
+        cutoff and hover previews cannot change this texture.
+        Receive shadow, light colour/intensity, camera, render
+        scale and the C5 receiver bias are likewise shading-only.
+        Frame number is absent too: sampled matrices say whether
+        animation really moved anything."""
+        light = self._shadow_light()
+        casters = []
+        for obj in self._geometry_objects():
+            if not obj.get("cast_shadow", True) \
+                    or obj.get("visible", True) is False:
+                continue
+            buf, vao, ibo, count, indexed, key = self._ensure_vbo(obj)
+            casters.append((
+                obj.get("id"), key, buf, vao, ibo, count, indexed,
+                tuple(tuple(row) for row in self._model_matrix(obj))))
+        return (self._shadow_size, self._shadow_filter,
+                light.get("id") if light else None,
+                self._light_type(light) if light else None,
+                tuple(light_space.data()), tuple(casters))
+
+    def _render_shadow_map_if_dirty(self, gl, light_space):
+        key = self._shadow_depth_key(light_space)
+        if key == self._shadow_cache_key:
+            return False
+        self._render_shadow_map(gl, light_space)
+        self._shadow_cache_key = key
+        self._shadow_render_count += 1
+        return True
 
     def _render_shadow_map(self, gl, light_space):
         """Shadow pass: draw every casting geometry object from the light

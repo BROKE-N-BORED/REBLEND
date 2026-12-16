@@ -10,7 +10,7 @@ Scene JSON (format v2, T6):
                            is "light", params is {}, and the dict is
                            {type: "sun"|"point"|"spot", color,
                            intensity, falloff, radius, spot_angle,
-                           spot_blend, shadow}; see
+                           spot_blend, shadow, shadow_bias}; see
                            default_light_params. A light shines
                            along its rotated local -Z, so rotation
                            [0, 0, 0] is straight down — see
@@ -630,8 +630,10 @@ def default_light_params(raw=None, light_type="point"):
                   (the half-angle a shader wants is half of this)
       spot_blend  0..1, how much of the cone edge fades instead of
                   cutting (0 = a hard edge)
-      shadow      bool; the shadow map follows the first visible
-                  light with this on (shadow_light)
+      shadow      bool; whether this light may make shadows
+                  when the scene picker designates it (C5)
+      shadow_bias multiplier on SH3's slope-scaled and normal-
+                  offset receiver bias, 0 and up; 1 is SH3 exactly
 
     Every field is always present, whatever the type, so switching
     a light's type in the inspector loses nothing. The only clamps
@@ -657,6 +659,7 @@ def default_light_params(raw=None, light_type="point"):
                                      0.0, 1.0),
         "shadow": raw["shadow"] if isinstance(raw.get("shadow"), bool)
         else True,
+        "shadow_bias": _finite_number(raw.get("shadow_bias"), 1.0, 0.0),
     }
 
 
@@ -718,12 +721,10 @@ def geometry_objects(scene):
             and obj.get("kind", "object") == "object"]
 
 
-def shadow_light(scene):
-    """The light the one shadow map follows: the first visible light
-    with shadow on, else the first visible light, else None. Scene
-    order decides, so the migrated Key (shadow on, first) keeps the
-    shadow an old scene always had, and a light added later never
-    steals it by existing."""
+def _legacy_shadow_light(scene):
+    """C3/SH4's choice, kept for migration and hand-built scenes
+    with no usable picker value: first visible light with shadow
+    on, else first visible light, else None."""
     visible = [obj for obj in light_objects(scene)
                if obj.get("visible", True) is not False]
     for obj in visible:
@@ -731,6 +732,72 @@ def shadow_light(scene):
         if isinstance(light, dict) and light.get("shadow") is True:
             return obj
     return visible[0] if visible else None
+
+
+def designated_shadow_light(scene):
+    """The light named by scene["shadow_light_id"], whether or not
+    it can cast right now. None means the picker explicitly chose
+    no light, or there is no usable designation. A missing key or
+    stale id resolves through the old C3 choice so a hand-built or
+    older scene keeps its look; normalize_scene writes the result
+    back as a real id."""
+    if not isinstance(scene, dict):
+        return None
+    if "shadow_light_id" not in scene:
+        return _legacy_shadow_light(scene)
+    wanted = scene.get("shadow_light_id")
+    if wanted is None:
+        return None
+    for obj in light_objects(scene):
+        if obj.get("id") == wanted:
+            return obj
+    return _legacy_shadow_light(scene)
+
+
+def shadow_light(scene):
+    """The one light eligible to render the shadow map (C5): the
+    designated light only, and only while visible with Cast shadow
+    on. Hiding or unchecking it therefore makes no map and never
+    lets another light silently take over; showing or rechecking
+    it restores the same designation. Scenes with no usable picker
+    value keep the old first-designated/first-visible fallback."""
+    obj = designated_shadow_light(scene)
+    if obj is None or obj.get("visible", True) is False:
+        return None
+    # The legacy fallback could be a light whose old flag was off;
+    # it really did cast before C5, so an absent/stale picker keeps
+    # that look. An explicit matching designation must be checked.
+    wanted = (scene or {}).get("shadow_light_id")
+    if wanted != obj.get("id"):
+        return obj
+    light = obj.get("light")
+    return obj if isinstance(light, dict) \
+        and light.get("shadow") is True else None
+
+
+def _normalize_shadow_picker(scene, raw):
+    """Write one whole C5 picker value. An explicit None or a real
+    light id survives even when hidden or unchecked. Missing,
+    malformed, or stale values take the light SH4 would have used;
+    if every light is hidden, the first checked (else first) light
+    is designated so unhiding it has a picker waiting. A fallback
+    light is checked, because it was casting before the checkbox
+    existed and migration must not change an old scene's look."""
+    lights = light_objects(scene)
+    if isinstance(raw, dict) and "shadow_light_id" in raw:
+        wanted = raw.get("shadow_light_id")
+        if wanted is None or any(o.get("id") == wanted for o in lights):
+            scene["shadow_light_id"] = wanted
+            return
+    chosen = _legacy_shadow_light(scene)
+    if chosen is None and lights:
+        chosen = next((o for o in lights
+                       if isinstance(o.get("light"), dict)
+                       and o["light"].get("shadow") is True), lights[0])
+    if chosen is not None:
+        chosen["light"] = default_light_params(chosen.get("light"))
+        chosen["light"]["shadow"] = True
+    scene["shadow_light_id"] = chosen.get("id") if chosen else None
 
 
 def light_direction(obj_or_rotation):
@@ -866,6 +933,7 @@ def new_scene(name="Untitled"):
         "objects": objects,
         "cameras": [],
         "lights": [ambient],
+        "shadow_light_id": objects[0]["id"] if objects else None,
         "world": default_world(),
         "animation": {"fps": 24, "end_frame": 48, "keys": {}},
     }
@@ -1022,6 +1090,7 @@ def normalize_scene(raw):
     else:
         scene["lights"] = [_migrate_legacy_lights(default_lights(),
                                                   scene["objects"])]
+    _normalize_shadow_picker(scene, raw)
     anim = raw.get("animation")
     if isinstance(anim, dict):
         try:

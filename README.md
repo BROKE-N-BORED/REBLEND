@@ -260,11 +260,14 @@ given, the example tabletop scene opens.
   the same as it did; ambient light stays a scene setting, because
   it has no place to select or move. Deleting every light sticks,
   and a scene with no visible lights still renders its ambient and
-  environment light. Honest limits: one light makes the shadows for
-  now, the Key light an older scene came with or another designated
-  light, and if no designated light is visible the first visible
-  light makes them. There is no shadow picker yet, no shadow per
-  light, no area light, and no exposure control in this step. The
+  environment light. Each light has Cast shadow and Shadow bias,
+  and the Light section's Scene shadow light picker chooses the one
+  light that makes shadows, or none. Older scenes keep the light
+  that was already making them. A hidden or unchecked designated
+  light makes no shadow and no other light silently takes over;
+  every light still lights the scene. Honest limits: there is no
+  shadow map per light, no area light, and no exposure control in
+  this step. The
   shadow is still the existing single shadow map, so a spot does not
   get a cone-shaped shadow map of its own. Lights do not export to
   .obj or .glb: those exports carry geometry, and every skipped
@@ -280,8 +283,14 @@ given, the example tabletop scene opens.
   whole shadow texels on a grid nailed to the world, so a moving or
   edited object changing the scene bounds does not make still
   shadow edges shimmer; growing the scene past a size rung rescales
-  the map once instead of every frame. It does not add shadow
-  resolution or a picker.
+  the map once instead of every frame. A static scene reuses its
+  shadow map with zero shadow rerenders per frame; the map is redrawn
+  only when a real depth input changes, such as the picker, light or
+  caster transform or geometry, visibility, bounds, animation, or
+  quality rung. Material and alpha changes do not redraw it because
+  the depth pass reads positions only, so cutouts still cast their
+  full silhouette. Bias 1 is the normal setting; higher can remove
+  stripes but may lift contact, lower keeps contact tighter.
 - Timeline: Play / Pause, scrub the slider, Add key / Delete key store
   the selected object's transform at the current frame.
 - File menu: New, Open, Save, Import mesh (.obj / .glb), Export mesh,
@@ -329,7 +338,8 @@ animation (frames per second, end frame, keyframes). Real lights (C3)
 are objects of kind `light`, with the ordinary name, position, rotation,
 scale, and visibility plus a `light` entry: type (sun / point / spot),
 colour, intensity, falloff, radius, spot angle, spot blend, and the
-internal designated-shadow flag. Every field is always stored, so
+Cast shadow flag, and shadow bias; top-level `shadow_light_id`
+names the one designated light or is null. Every field is always stored, so
 switching type loses no number. Ambient is the sole entry in the
 top-level `lights` list, because it has no place to select or move. An
 older scene's key / fill / rim entries migrate once into point light

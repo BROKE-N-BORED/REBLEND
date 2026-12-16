@@ -14110,17 +14110,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-c5", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-c6", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-c5-RELEASE.zip",
+            "name": "REBLEND-v0.2-c6-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-c5-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-c6-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14134,7 +14134,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-c5", with_sha=True):
+    def _release(self, tag="v0.2-c6", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14162,13 +14162,13 @@ class UpdaterTests(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as archive:
             archive.writestr("main.py", replace_main)
             archive.writestr("light_engine/__init__.py",
-                             "__version__ = \"0.2-sh4\"\n")
+                             "__version__ = \"0.2-c5\"\n")
             archive.writestr("newfile.txt", "new\n")
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-c5"):
+    def _stage(self, tmp, app=None, tag="v0.2-c6"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14192,27 +14192,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-sh4, so the updater
+        # Pinned: this tree ships as v0.2-c5, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-sh4")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-c5")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-sh4")
+        payload = _release_payload(tag="v0.2-c5")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-sh4")
+        self.assertEqual(result["latest"], "v0.2-c5")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-c5")).encode()}))
+                    _release_payload(tag="v0.2-c6")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-c5")
+        self.assertEqual(result["latest"], "v0.2-c6")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14281,10 +14281,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-c5", "assets": [
+        payload = {"tag_name": "v0.2-c6", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-c5-RELEASE.zip",
+            {"name": "REBLEND-v0.2-c6-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14363,7 +14363,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-c5")
+            self.assertEqual(pending["tag"], "v0.2-c6")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14373,7 +14373,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-c5",
+            release = {"tag": "v0.2-c6",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14395,7 +14395,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-c5",
+            release = {"tag": "v0.2-c6",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14411,7 +14411,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-c5",
+            release = {"tag": "v0.2-c6",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14429,7 +14429,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-c5",
+            release = {"tag": "v0.2-c6",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14449,12 +14449,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-c5")
+            self.assertEqual(result["tag"], "v0.2-c6")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-c5",
+            self.assertIn("v0.2-c6",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14497,7 +14497,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-c5", "sha256": digest,
+                {"tag": "v0.2-c6", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14516,7 +14516,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-c5", "sha256": digest,
+                {"tag": "v0.2-c6", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14541,7 +14541,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-c5", "sha256": digest,
+                {"tag": "v0.2-c6", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14567,7 +14567,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-c5"}))
+                json.dumps({"tag": "v0.2-c6"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14681,7 +14681,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-c5", with_sha=True):
+    def _release(self, tag="v0.2-c6", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14731,15 +14731,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-sh4",
-                    "release": self._release(tag="v0.2-sh4")}
+            return {"state": "current", "latest": "v0.2-c5",
+                    "release": self._release(tag="v0.2-c5")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-sh4", self._infos[0][1])
+        self.assertIn("v0.2-c5", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14759,8 +14759,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-sh4",
-                    "release": self._release(tag="v0.2-sh4")}
+            return {"state": "current", "latest": "v0.2-c5",
+                    "release": self._release(tag="v0.2-c5")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14789,14 +14789,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-c5",
+            return {"state": "newer", "latest": "v0.2-c6",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-c5", self._questions[0][1])
+        self.assertIn("v0.2-c6", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14807,7 +14807,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-c5",
+            return {"state": "newer", "latest": "v0.2-c6",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14915,7 +14915,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-c5")
+            self.assertEqual(pending["tag"], "v0.2-c6")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14927,7 +14927,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-sh4",
+            return {"state": "current", "latest": "v0.2-c5",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -20701,9 +20701,10 @@ class LightObjectTests(unittest.TestCase):
         self.assertEqual(lights[0]["position"], [0.0, 0.0, 0.0])
         self.assertEqual(lights[0]["light"]["color"], "#ffffff")
         self.assertEqual(lights[0]["light"]["intensity"], 0.8)
-        self.assertFalse(lights[0]["light"]["shadow"])
-        # No designated light: the first visible one is the
-        # fallback, so the one shadow map still has a light.
+        # SH4's fallback really cast, so C5 migration checks and
+        # designates it rather than changing the old look.
+        self.assertTrue(lights[0]["light"]["shadow"])
+        self.assertEqual(scene["shadow_light_id"], lights[0]["id"])
         self.assertIs(scene_mod.shadow_light(scene), lights[0])
         self.assertEqual(scene["lights"][0]["intensity"], 0.35)
         # Missing, empty, and not-a-list lights all take the old
@@ -20766,7 +20767,7 @@ class LightObjectTests(unittest.TestCase):
             self.assertEqual(set(params),
                              {"type", "color", "intensity", "falloff",
                               "radius", "spot_angle", "spot_blend",
-                              "shadow"})
+                              "shadow", "shadow_bias"})
         self.assertEqual(scene_mod.new_light("disco")["light"]["type"],
                          "point")
         # No ceiling on brightness, falloff, or radius; only the
@@ -20853,10 +20854,12 @@ class LightObjectTests(unittest.TestCase):
         lights = scene_mod.light_objects(scene)
         self.assertIs(scene_mod.shadow_light(scene), lights[0])
         lights[0]["visible"] = False
-        # Designated Key hidden, nobody else designated: first
-        # visible light, never the hidden one.
-        self.assertIs(scene_mod.shadow_light(scene), lights[1])
+        # C5: a hidden designated light makes no map and no other
+        # light silently takes over; designation is retained.
+        self.assertIsNone(scene_mod.shadow_light(scene))
+        self.assertIs(scene_mod.designated_shadow_light(scene), lights[0])
         lights[2]["light"]["shadow"] = True
+        scene["shadow_light_id"] = lights[2]["id"]
         self.assertIs(scene_mod.shadow_light(scene), lights[2])
         for light in lights:
             light["visible"] = False
@@ -20933,7 +20936,7 @@ class LightObjectTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 shaders.pbr_lite_frag(bad)
 
-    def test_light_inspector_data_plain_and_no_shadow_picker(self):
+    def test_light_inspector_data_plain_and_shadow_picker(self):
         from light_engine import inspector_data as data
         self.assertEqual(data.LIGHT_TYPE_DISPLAY,
                          (("sun", "Sun"), ("point", "Point"),
@@ -20941,7 +20944,7 @@ class LightObjectTests(unittest.TestCase):
         rows = {row["key"]: row for row in data.LIGHT_UI}
         self.assertEqual(list(rows),
                          ["intensity", "falloff", "radius",
-                          "spot_angle", "spot_blend"])
+                          "spot_angle", "spot_blend", "shadow_bias"])
         self.assertEqual(rows["falloff"]["types"], ("point", "spot"))
         self.assertEqual(rows["spot_angle"]["types"], ("spot",))
         self.assertEqual((rows["spot_angle"]["low"],
@@ -20950,17 +20953,13 @@ class LightObjectTests(unittest.TestCase):
             self.assertTrue(text.endswith("."), text)
             self.assertNotIn("—", text)
             self.assertNotIn("&", text)
-        self.assertIn("Key", data.LIGHT_HELP["shadow"])
-        self.assertIn("first visible light",
-                      data.LIGHT_HELP["shadow"])
-        self.assertIn("no shadow picker yet",
-                      data.LIGHT_HELP["shadow"])
-        # C5 owns choosing a shadow light: C3 ships no checkbox,
-        # picker, or handler for it.
+        self.assertIn("scene shadow light", data.LIGHT_HELP["shadow"])
+        self.assertIn("One light", data.LIGHT_HELP["shadow_picker"])
+        self.assertIn("1 is the normal", data.LIGHT_HELP["shadow_bias"])
         window = (HERE / "light_engine" / "window.py").read_text()
-        self.assertNotIn("Makes the shadows", window)
-        self.assertNotIn("_light_shadow_check", window)
-        self.assertNotIn("_on_light_shadow_changed", window)
+        self.assertIn("_light_shadow_check", window)
+        self.assertIn("_shadow_light_combo", window)
+        self.assertIn("_on_light_shadow_changed", window)
 
     def test_all_types_and_animation_keys_round_trip(self):
         scene = scene_mod.new_scene("Lit")
@@ -21005,7 +21004,7 @@ class QtLightObjectTests(unittest.TestCase):
     spot cone; icons that pick and drag but never reach a clean
     render; zero lights, the measured cost, a graphics card
     that cannot link a count, and the one shadow map's
-    designated light and fallback. No shadow picker: C5."""
+    designated light. C5 picker and cache have their own class."""
 
     @classmethod
     def setUpClass(cls):
@@ -21138,8 +21137,10 @@ class QtLightObjectTests(unittest.TestCase):
                                             window.selected_id)
                 made[light_type] = obj["id"]
                 self.assertEqual(obj["light"]["type"], light_type)
-                # Added lights never steal the migrated Key shadow.
-                self.assertFalse(obj["light"]["shadow"])
+                # Able to cast, but the picker still names Key.
+                self.assertTrue(obj["light"]["shadow"])
+                self.assertEqual(window.scene["shadow_light_id"],
+                                 "light-key")
                 self.assertEqual(len(window._undo_stack), i + 1)
                 self.assertTrue(window._sections["light"].isVisible())
                 self.assertEqual(
@@ -21199,8 +21200,8 @@ class QtLightObjectTests(unittest.TestCase):
             spot = scene_mod.find_object(window.scene, made["spot"])
             self.assertEqual(spot["light"]["type"], "spot")
             self.assertEqual(spot["light"]["spot_angle"], 60.0)
-            # A light has no material, mesh, or shadow surface,
-            # and C3 has no shadow picker at all.
+            # A light has no material, mesh, or shadow surface;
+            # its own C5 shadow controls are in the Light section.
             self.assertFalse(window._edit_material_btn.isEnabled())
             self.assertFalse(window._cast_check.isEnabled())
             self.assertFalse(window._receive_check.isEnabled())
@@ -21209,10 +21210,10 @@ class QtLightObjectTests(unittest.TestCase):
                              "No material")
             boxes = [w.text() for w in
                      window.findChildren(QtWidgets.QCheckBox)]
-            self.assertNotIn("Makes the shadows", boxes)
-            self.assertIn("no shadow picker yet",
-                          window._light_shadow_label.text())
-            self.assertIn("first visible light",
+            self.assertIn("Cast shadow", boxes)
+            self.assertEqual(window._shadow_light_combo.currentData(),
+                             "light-key")
+            self.assertIn("scene shadow light",
                           window._light_shadow_label.text())
             window._select("crate")
             self.assertFalse(window._sections["light"].isVisible())
@@ -21242,12 +21243,8 @@ class QtLightObjectTests(unittest.TestCase):
             self.assertEqual(copy_obj["name"], "Stage copy")
             self.assertEqual(copy_obj["position"],
                              [-120.0, -270.0, 0.0])
-            self.assertFalse(copy_obj["light"]["shadow"])
-            self.assertEqual(
-                {k: v for k, v in copy_obj["light"].items()
-                 if k != "shadow"},
-                {k: v for k, v in spot["light"].items()
-                 if k != "shadow"})
+            self.assertTrue(copy_obj["light"]["shadow"])
+            self.assertEqual(copy_obj["light"], spot["light"])
             self.assertEqual(len(window._undo_stack), 1)
             window.undo()
             self.assertEqual(
@@ -21666,21 +21663,20 @@ class QtLightObjectTests(unittest.TestCase):
             off = self._render(vp, no_cast, camera=camera,
                                target=target)
             self.assertGreater(self._diff(on, off), 100)
-            # Key hidden: no picker, no second map, the first
-            # visible light takes the one map over and its shadow
-            # is real pixels too.
+            # C5: Key hidden means no map and no silent takeover,
+            # pixel-identical to the same scene with no casters.
             fallback = copy.deepcopy(scene)
             scene_mod.find_object(fallback,
                                   "light-key")["visible"] = False
             got = self._render(vp, fallback, camera=camera,
                                target=target)
-            self.assertEqual(vp._shadow_light()["id"], "light-fill")
+            self.assertIsNone(vp._shadow_light())
             bare = copy.deepcopy(fallback)
             for obj in scene_mod.geometry_objects(bare):
                 obj["cast_shadow"] = False
-            self.assertGreater(
+            self.assertEqual(
                 self._diff(got, self._render(vp, bare, camera=camera,
-                                             target=target)), 50)
+                                             target=target)), 0)
             # A sun can own the map when it is the designated
             # light a scene carries.
             sunny = copy.deepcopy(scene)
@@ -21886,7 +21882,7 @@ class ShadowBiasTests(unittest.TestCase):
         for name in shaders.SHADOW_FILTERS:
             frag = shaders.pbr_lite_frag(3, name)
             self.assertIn(
-                "float bias = max(0.004000 * (1.0 - NdotL), 0.000400);",
+                "float bias = max(0.004000 * (1.0 - NdotL), 0.000400)",
                 frag, name)
             self.assertNotIn("float bias = 0.001;", frag, name)
             start = frag.index("float shadowFactor")
@@ -22467,6 +22463,346 @@ class QtShadowSnapTests(unittest.TestCase):
                            (0, 0, 640, 480)), (0, 0.0, 0))
         finally:
             self._close(vp)
+
+
+class ShadowPickerTests(unittest.TestCase):
+    """C5 scene data: picker migration and per-light bias."""
+
+    def test_migration_explicit_choices_and_round_trip(self):
+        # Legacy Key keeps the map; bias 1 is SH3 exactly.
+        scene = scene_mod.normalize_scene({
+            "objects": [{"id": "b", "shape": "box"}],
+            "lights": [{"kind": "rim"}, {"kind": "key"},
+                       {"kind": "ambient"}]})
+        self.assertEqual(scene["shadow_light_id"], "light-key")
+        self.assertEqual(scene_mod.shadow_light(scene)["light"]
+                         ["shadow_bias"], 1.0)
+        # A C3 scene with every flag off still had SH4's first-visible
+        # shadow, so migration checks and designates that light.
+        raw = scene_mod.new_scene()
+        del raw["shadow_light_id"]
+        for obj in scene_mod.light_objects(raw):
+            obj["light"]["shadow"] = False
+        got = scene_mod.normalize_scene(copy.deepcopy(raw))
+        self.assertEqual(got["shadow_light_id"], "light-key")
+        self.assertTrue(scene_mod.shadow_light(got)["light"]["shadow"])
+        # Explicit None, hidden, and unchecked designations survive;
+        # none lets another checked light take over.
+        for wanted, hide, checked in ((None, False, True),
+                                      ("light-fill", True, True),
+                                      ("light-fill", False, False)):
+            raw = scene_mod.new_scene()
+            raw["shadow_light_id"] = wanted
+            fill = scene_mod.find_object(raw, "light-fill")
+            fill["visible"] = not hide
+            fill["light"]["shadow"] = checked
+            fill["light"]["shadow_bias"] = 2.5
+            got = scene_mod.normalize_scene(copy.deepcopy(raw))
+            self.assertEqual(got["shadow_light_id"], wanted)
+            self.assertIsNone(scene_mod.shadow_light(got))
+            self.assertEqual(scene_mod.find_object(
+                got, "light-fill")["light"]["shadow_bias"], 2.5)
+        # Stale/malformed ids repair to the old choice; all-hidden
+        # keeps a designation waiting for unhide.
+        raw = scene_mod.new_scene(); raw["shadow_light_id"] = "gone"
+        self.assertEqual(scene_mod.normalize_scene(raw)
+                         ["shadow_light_id"], "light-key")
+        raw = scene_mod.new_scene(); del raw["shadow_light_id"]
+        for obj in scene_mod.light_objects(raw):
+            obj["visible"] = False
+        got = scene_mod.normalize_scene(raw)
+        self.assertEqual(got["shadow_light_id"], "light-key")
+        self.assertIsNone(scene_mod.shadow_light(got))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "c5.json")
+            got["shadow_light_id"] = "light-rim"
+            scene_mod.find_object(got, "light-rim")["light"].update(
+                {"shadow": True, "shadow_bias": 0.25})
+            scene_mod.save_scene(got, path)
+            back = scene_mod.load_scene(path)
+        self.assertEqual(back["shadow_light_id"], "light-rim")
+        self.assertEqual(scene_mod.find_object(
+            back, "light-rim")["light"]["shadow_bias"], 0.25)
+
+    def test_bias_no_ceiling_and_both_shader_paths(self):
+        self.assertEqual(scene_mod.default_light_params(
+            {"shadow_bias": 10 ** 12})["shadow_bias"], float(10 ** 12))
+        self.assertEqual(scene_mod.default_light_params(
+            {"shadow_bias": -2})["shadow_bias"], 0.0)
+        self.assertEqual(scene_mod.default_light_params(
+            {"shadow_bias": float("nan")})["shadow_bias"], 1.0)
+        for name in shaders.SHADOW_FILTERS:
+            frag = shaders.pbr_lite_frag(3, name)
+            self.assertIn("uniform float uShadowBias;", frag)
+            self.assertEqual(frag.count("uShadowBias"), 4, name)
+            self.assertIn("* uShadowBias * grazing * grazing", frag)
+            self.assertIn("* uShadowBias;", frag)
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtShadowPickerCacheTests(unittest.TestCase):
+    """C5 measured: picker pixels, static cache, bias, GUI."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = (QtWidgets.QApplication.instance()
+                    or QtWidgets.QApplication([]))
+        from light_engine.viewport import Viewport
+        from light_engine.window import MainWindow
+        cls.Viewport, cls.MainWindow = Viewport, MainWindow
+
+    def _pump(self, n=5):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(n):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(15)
+
+    def _scene(self):
+        s = scene_mod.new_scene("C5")
+        s["lights"][0]["intensity"] = 0.2
+        flat = {"base_color": "#c8c8c8", "roughness": 1.0,
+                "metalness": 0.0, "texture": "none", "style": "none"}
+        floor = scene_mod.new_object(
+            "plane", name="Floor", params={"size": [800.0, 600.0]},
+            material=dict(flat)); floor["id"] = "floor"
+        box = scene_mod.new_object(
+            "box", name="Caster", params={"size": [45.0, 45.0, 170.0]},
+            position=[0.0, 0.0, 85.0],
+            material={**flat, "base_color": "#804040"})
+        box["id"] = "caster"
+        lights = []
+        for name, x in (("Left", -320.0), ("Right", 320.0)):
+            light = scene_mod.new_light(
+                "point", name=name, position=[x, -120.0, 420.0],
+                params={"intensity": 1.2, "falloff": 0.0,
+                        "shadow": True})
+            light["id"] = "light-" + name.lower(); lights.append(light)
+        s["objects"] = [floor, box] + lights
+        s["shadow_light_id"] = "light-left"
+        return s
+
+    def _vp(self, scene=None):
+        vp = self.Viewport(); vp.resize(480, 360); vp.show()
+        vp.set_quality_mode("final"); vp.set_gizmo_suppressed(True)
+        self._pump()
+        if scene is not None:
+            vp.set_scene(scene)
+            vp.set_camera_position((0.0, -650.0, 520.0), (0.0, 0.0, 40.0))
+        return vp
+
+    def _close(self, vp):
+        vp.cleanup_gl(); vp.close(); vp.deleteLater(); self._pump(3)
+
+    def _grab(self, vp):
+        from PySide6 import QtGui
+        vp.update(); self._pump(4)
+        img = vp.grabFramebuffer()
+        self.assertFalse(img.isNull())
+        return img.convertToFormat(QtGui.QImage.Format_RGBA8888)
+
+    @staticmethod
+    def _pixels(img):
+        data, stride = bytes(img.bits()), img.bytesPerLine()
+        return {(x, y): data[y * stride + x * 4:y * stride + x * 4 + 3]
+                for y in range(img.height()) for x in range(img.width())}
+
+    def _diff(self, a, b):
+        pa, pb = self._pixels(a), self._pixels(b)
+        return sum(pa[k] != pb[k] for k in pa)
+
+    def _shadow_centroid(self, img, bare):
+        a, b = self._pixels(img), self._pixels(bare)
+        pts = [k for k in a if sum(b[k]) - sum(a[k]) > 12]
+        self.assertGreater(len(pts), 100)
+        return (sum(x for x, _y in pts) / len(pts), len(pts))
+
+    def test_picker_direction_unchecked_hidden_and_l3(self):
+        scene = self._scene(); vp = self._vp(scene)
+        try:
+            left = self._grab(vp)
+            scene["shadow_light_id"] = None; bare = self._grab(vp)
+            scene["shadow_light_id"] = "light-right"; right = self._grab(vp)
+            lx, ln = self._shadow_centroid(left, bare)
+            rx, rn = self._shadow_centroid(right, bare)
+            print(f"C5 shadow centroids: left light {lx:.1f}px/{ln}, "
+                  f"right light {rx:.1f}px/{rn}")
+            self.assertGreater(abs(lx - rx), 25.0)
+            # Unchecked designated: exactly no-shadow, no takeover.
+            scene_mod.find_object(scene, "light-right")["light"]["shadow"] = False
+            self.assertEqual(self._diff(self._grab(vp), bare), 0)
+            self.assertIsNone(vp._shadow_light())
+            # Hidden designated likewise, against the same lighting.
+            light = scene_mod.find_object(scene, "light-right")
+            light["light"]["shadow"] = True; light["visible"] = False
+            hidden = self._grab(vp); scene["shadow_light_id"] = None
+            self.assertEqual(self._diff(hidden, self._grab(vp)), 0)
+            # L3+ is entirely off even with an eligible light.
+            light["visible"] = True; scene["shadow_light_id"] = "light-right"
+            vp._quality_pinned = None; vp._set_quality_level(3)
+            self.assertEqual(self._diff(self._grab(vp), bare), 0)
+            self.assertIsNone(vp._shadow_size)
+            vp._set_quality_level(5); self._grab(vp)
+            self.assertIsNone(vp._shadow_tex)
+        finally:
+            self._close(vp)
+
+    def test_static_cache_and_every_depth_invalidation(self):
+        scene = self._scene()
+        mesh = scene_mod.new_object("box", name="Edited",
+                                    position=[170.0, 80.0, 30.0])
+        mesh.update({"id": "edited", "shape": "mesh",
+                     "mesh_data": _m1_box_mesh(), "mesh_revision": 0})
+        scene["objects"].insert(2, mesh)
+        vp = self._vp(scene)
+        try:
+            self._grab(vp); first = vp.shadow_cache_info()[0]
+            self.assertEqual(first, 1)
+            for _ in range(5):
+                self._grab(vp)
+            self.assertEqual(vp.shadow_cache_info(), (1, True))
+            def changed(label, fn, renders=1):
+                before = vp.shadow_cache_info()[0]; fn(); self._grab(vp)
+                self.assertEqual(vp.shadow_cache_info()[0] - before,
+                                 renders, label)
+            box = scene_mod.find_object(scene, "caster")
+            floor = scene_mod.find_object(scene, "floor")
+            light = scene_mod.find_object(scene, "light-left")
+            # Shading-only: camera, material/alpha, receive, light
+            # colour/intensity/bias. Depth shader reads position only.
+            changed("camera", lambda: setattr(vp, "azimuth", vp.azimuth + 8), 0)
+            changed("material alpha", lambda: box["material"].update(
+                {"base_color": "#00ff00", "alpha_cutoff": 0.95}), 0)
+            changed("receive", lambda: floor.update(
+                {"receive_shadow": False}), 0)
+            floor["receive_shadow"] = True
+            changed("light shading", lambda: light["light"].update(
+                {"color": "#ffcccc", "intensity": 1.4,
+                 "shadow_bias": 1.2}), 0)
+            changed("caster transform", lambda: box["position"].__setitem__(0, 25.0))
+            changed("primitive params", lambda: box["params"].update(
+                {"size": [60.0, 45.0, 170.0]}))
+            changed("smooth buffer", lambda: box.update(
+                {"smooth_shading": not box["smooth_shading"]}))
+            def edit_mesh():
+                mesh["mesh_data"]["positions"][0] -= 25.0
+                mesh["mesh_revision"] += 1
+            changed("inline mesh edit", edit_mesh)
+            changed("cast off", lambda: box.update({"cast_shadow": False}))
+            changed("cast on", lambda: box.update({"cast_shadow": True}))
+            changed("hidden caster", lambda: box.update({"visible": False}))
+            changed("shown caster", lambda: box.update({"visible": True}))
+            distant = scene_mod.new_object(
+                "box", name="Bounds", position=[1000.0, 0.0, 50.0])
+            distant.update({"id": "bounds", "cast_shadow": False})
+            changed("noncaster bounds add",
+                    lambda: scene["objects"].append(distant))
+            changed("noncaster bounds move",
+                    lambda: distant["position"].__setitem__(0, 1500.0))
+            changed("delete bounds", lambda: scene["objects"].remove(distant))
+            changed("picker", lambda: scene.update(
+                {"shadow_light_id": "light-right"}))
+            right = scene_mod.find_object(scene, "light-right")
+            changed("light transform",
+                    lambda: right["position"].__setitem__(0, 260.0))
+            def make_sun():
+                right["light"]["type"] = "sun"; right["rotation"] = [35.0, 0.0, 25.0]
+            changed("light type", make_sun)
+            print(f"C5 cache: static 0 rerenders/frame, "
+                  f"{vp.shadow_cache_info()[0]} total after invalidations")
+        finally:
+            self._close(vp)
+
+    def test_animation_quality_bias_and_old_scene(self):
+        scene = self._scene(); box = scene_mod.find_object(scene, "caster")
+        light = scene_mod.find_object(scene, "light-left")
+        anim_mod.set_key(scene, "caster", "position", 0, [0, 0, 85])
+        anim_mod.set_key(scene, "caster", "position", 10, [70, 0, 85])
+        anim_mod.set_key(scene, "caster", "position", 20, [70, 0, 85])
+        anim_mod.set_key(scene, "light-left", "position", 10,
+                         [-320, -120, 420])
+        anim_mod.set_key(scene, "light-left", "position", 20,
+                         [-180, -220, 460])
+        vp = self._vp(scene)
+        try:
+            self._grab(vp); n = vp.shadow_cache_info()[0]
+            vp.set_frame(10); self._grab(vp)
+            self.assertEqual(vp.shadow_cache_info()[0], n + 1)
+            vp.set_frame(20); self._grab(vp)
+            self.assertEqual(vp.shadow_cache_info()[0], n + 2)
+            self._grab(vp); self.assertEqual(vp.shadow_cache_info()[0], n + 2)
+            vp._quality_pinned = None; vp._set_quality_level(1)
+            self._grab(vp); self.assertEqual(vp._shadow_size, 1024)
+            self.assertEqual(vp.shadow_cache_info()[0], n + 3)
+            vp._set_quality_level(3); self._grab(vp)
+            self.assertEqual(vp.shadow_cache_info()[0], n + 3)
+            vp._set_quality_level(0); normal = self._grab(vp)
+            self.assertEqual(vp.shadow_cache_info()[0], n + 4)
+            # Bias is receiver-only: real pixels, zero map rerenders.
+            light["light"]["shadow_bias"] = 100.0; biased = self._grab(vp)
+            diff = self._diff(normal, biased)
+            print(f"C5 bias 1 -> 100: {diff} changed pixels, cache unchanged")
+            self.assertGreater(diff, 50)
+            self.assertEqual(vp.shadow_cache_info()[0], n + 4)
+            # Old tavern migration is the explicit Key/bias-1 scene.
+            old = scene_mod.load_scene(str(EXAMPLE))
+            self.assertEqual(old["shadow_light_id"], "light-key")
+            vp.set_scene(old)
+            vp.set_camera_position((-350.0, -350.0, 250.0), (0.0, 0.0, 60.0))
+            a = self._grab(vp)
+            explicit = copy.deepcopy(old)
+            vp.set_scene(explicit)
+            vp.set_camera_position((-350.0, -350.0, 250.0), (0.0, 0.0, 60.0))
+            self.assertEqual(self._diff(a, self._grab(vp)), 0)
+        finally:
+            self._close(vp)
+
+    def test_gui_1366_picker_checkbox_bias_undo_duplicate_delete(self):
+        window = self.MainWindow(scene=scene_mod.new_scene("C5 GUI"))
+        window.resize(1366, 768); window.show(); self._pump()
+        try:
+            window._select("light-fill")
+            self.assertTrue(window._sections["light"].isVisible())
+            self.assertFalse(window._light_shadow_check.isChecked())
+            rows = [window._shadow_light_combo.itemText(i)
+                    for i in range(window._shadow_light_combo.count())]
+            self.assertEqual(rows[0], "No shadow light")
+            self.assertTrue(any("Fill (cast off)" == r for r in rows), rows)
+            window._light_shadow_check.setChecked(True)
+            self.assertEqual(len(window._undo_stack), 1)
+            combo = window._shadow_light_combo
+            combo.setCurrentIndex(combo.findData("light-fill"))
+            self.assertEqual(window.scene["shadow_light_id"], "light-fill")
+            self.assertEqual(len(window._undo_stack), 2)
+            spin = window._light_spins["shadow_bias"]
+            spin.setValue(2.5); spin.editingFinished.emit()
+            self.assertEqual(len(window._undo_stack), 3)
+            self.assertEqual(scene_mod.find_object(
+                window.scene, "light-fill")["light"]["shadow_bias"], 2.5)
+            window.undo()
+            self.assertEqual(scene_mod.find_object(
+                window.scene, "light-fill")["light"]["shadow_bias"], 1.0)
+            window.redo(); window._select("light-fill")
+            window._duplicate_selected()
+            copy_id = window.selected_id
+            self.assertNotEqual(copy_id, "light-fill")
+            self.assertEqual(window.scene["shadow_light_id"], "light-fill")
+            self.assertTrue(scene_mod.find_object(
+                window.scene, copy_id)["light"]["shadow"])
+            # Hidden designated stays designated and is labelled.
+            scene_mod.find_object(window.scene, "light-fill")["visible"] = False
+            window._refresh_inspector()
+            self.assertIsNone(scene_mod.shadow_light(window.scene))
+            self.assertIn("hidden", window._shadow_light_combo.itemText(
+                window._shadow_light_combo.findData("light-fill")))
+            window._select("light-fill"); window._delete_selected()
+            self.assertIsNone(window.scene["shadow_light_id"])
+            window.undo()
+            self.assertEqual(window.scene["shadow_light_id"], "light-fill")
+            self.assertLessEqual(window.width(), 1366)
+            self.assertLessEqual(window.height(), 768)
+        finally:
+            window.close(); self._pump(3)
 
 
 if __name__ == "__main__":

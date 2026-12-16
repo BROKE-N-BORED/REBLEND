@@ -113,6 +113,7 @@ uniform float uExposure;
 __SHADOW_SAMPLER__
 uniform mat4 uLightSpace;
 uniform int uUseShadow;
+uniform float uShadowBias;
 uniform int uLayoutMode;
 uniform vec2 uLayoutSize;
 uniform vec4 uWearA;
@@ -792,7 +793,9 @@ def _shadow_head():
 // axis, and the bigger axis wins. That keeps the offset right at
 // every scene size and every ladder rung with no second uniform
 // to go stale. The depth pass keeps its polygon offset; this is
-// the receiver half. SH4 snaps the box this reads to whole texels. Fragments
+// the receiver half. C5's uShadowBias is the designated
+// light's multiplier on both receiver halves; 1.0 is SH3 exactly.
+// SH4 snaps the box this reads to whole texels. Fragments
 // outside the light frustum are lit.
 float shadowFactor(vec4 lightSpacePos, vec3 geometricNormal,
                    vec3 L) {
@@ -814,13 +817,14 @@ float shadowFactor(vec4 lightSpacePos, vec3 geometricNormal,
         / (1.0 - __OFFSET_START__), 0.0, 1.0);
     vec4 samplePos = lightSpacePos + uLightSpace * vec4(
         geometricNormal * (texelWorld * __OFFSET_TEXELS__
-                           * grazing * grazing), 0.0);
+                           * uShadowBias * grazing * grazing), 0.0);
     vec3 proj = samplePos.xyz / samplePos.w * 0.5 + 0.5;
     if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0
         || proj.z > 1.0) {
         return 1.0;
     }
-    float bias = max(__BIAS_SLOPE__ * (1.0 - NdotL), __BIAS_MIN__);
+    float bias = max(__BIAS_SLOPE__ * (1.0 - NdotL), __BIAS_MIN__)
+        * uShadowBias;
     float shadow = 0.0;
 """.replace("__OFFSET_TEXELS__", f"{SHADOW_NORMAL_OFFSET_TEXELS:.6f}") \
         .replace("__BIAS_SLOPE__", f"{SHADOW_BIAS_SLOPE:.6f}") \
