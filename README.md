@@ -276,8 +276,12 @@ given, the example tabletop scene opens.
   most at a grazing terminator, where the sample point also steps
   off the surface along its own normal. That kills the striped
   self-shadow acne on curved and sloped surfaces without lifting
-  shadows off the floor they touch. It does not add shadow
-  resolution, a picker, or texel snapping.
+  shadows off the floor they touch. The shadow box is snapped to
+  whole shadow texels on a grid nailed to the world, so a moving or
+  edited object changing the scene bounds does not make still
+  shadow edges shimmer; growing the scene past a size rung rescales
+  the map once instead of every frame. It does not add shadow
+  resolution or a picker.
 - Timeline: Play / Pause, scrub the slider, Add key / Delete key store
   the selected object's transform at the current frame.
 - File menu: New, Open, Save, Import mesh (.obj / .glb), Export mesh,

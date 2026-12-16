@@ -14110,17 +14110,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-sh4", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-c5", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-sh4-RELEASE.zip",
+            "name": "REBLEND-v0.2-c5-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-sh4-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-c5-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14134,7 +14134,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-sh4", with_sha=True):
+    def _release(self, tag="v0.2-c5", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14162,13 +14162,13 @@ class UpdaterTests(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as archive:
             archive.writestr("main.py", replace_main)
             archive.writestr("light_engine/__init__.py",
-                             "__version__ = \"0.2-sh3\"\n")
+                             "__version__ = \"0.2-sh4\"\n")
             archive.writestr("newfile.txt", "new\n")
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-sh4"):
+    def _stage(self, tmp, app=None, tag="v0.2-c5"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14192,27 +14192,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-sh3, so the updater
+        # Pinned: this tree ships as v0.2-sh4, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-sh3")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-sh4")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-sh3")
+        payload = _release_payload(tag="v0.2-sh4")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-sh3")
+        self.assertEqual(result["latest"], "v0.2-sh4")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-sh4")).encode()}))
+                    _release_payload(tag="v0.2-c5")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-sh4")
+        self.assertEqual(result["latest"], "v0.2-c5")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14281,10 +14281,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-sh4", "assets": [
+        payload = {"tag_name": "v0.2-c5", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-sh4-RELEASE.zip",
+            {"name": "REBLEND-v0.2-c5-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14363,7 +14363,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-sh4")
+            self.assertEqual(pending["tag"], "v0.2-c5")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14373,7 +14373,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-sh4",
+            release = {"tag": "v0.2-c5",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14395,7 +14395,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-sh4",
+            release = {"tag": "v0.2-c5",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14411,7 +14411,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-sh4",
+            release = {"tag": "v0.2-c5",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14429,7 +14429,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-sh4",
+            release = {"tag": "v0.2-c5",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14449,12 +14449,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-sh4")
+            self.assertEqual(result["tag"], "v0.2-c5")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-sh4",
+            self.assertIn("v0.2-c5",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14497,7 +14497,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-sh4", "sha256": digest,
+                {"tag": "v0.2-c5", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14516,7 +14516,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-sh4", "sha256": digest,
+                {"tag": "v0.2-c5", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14541,7 +14541,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-sh4", "sha256": digest,
+                {"tag": "v0.2-c5", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14567,7 +14567,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-sh4"}))
+                json.dumps({"tag": "v0.2-c5"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14681,7 +14681,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-sh4", with_sha=True):
+    def _release(self, tag="v0.2-c5", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14731,15 +14731,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-sh3",
-                    "release": self._release(tag="v0.2-sh3")}
+            return {"state": "current", "latest": "v0.2-sh4",
+                    "release": self._release(tag="v0.2-sh4")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-sh3", self._infos[0][1])
+        self.assertIn("v0.2-sh4", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14759,8 +14759,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-sh3",
-                    "release": self._release(tag="v0.2-sh3")}
+            return {"state": "current", "latest": "v0.2-sh4",
+                    "release": self._release(tag="v0.2-sh4")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14789,14 +14789,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-sh4",
+            return {"state": "newer", "latest": "v0.2-c5",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-sh4", self._questions[0][1])
+        self.assertIn("v0.2-c5", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14807,7 +14807,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-sh4",
+            return {"state": "newer", "latest": "v0.2-c5",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14915,7 +14915,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-sh4")
+            self.assertEqual(pending["tag"], "v0.2-c5")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14927,7 +14927,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-sh3",
+            return {"state": "current", "latest": "v0.2-sh4",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -22167,6 +22167,304 @@ class QtShadowBiasTests(unittest.TestCase):
             self.assertEqual(self._acne(off_rung,
                                         self._grab(vp, full=False)),
                              (0, 0))
+        finally:
+            self._close(vp)
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtShadowSnapTests(unittest.TestCase):
+    """SH4 texel snapping, measured rather than eyeballed.
+
+    The playback scene is a static diagonal shadow in a fixed crop
+    plus a distant box keyframed outward over frames 0..31, so the
+    geometry AABB really grows while nothing in the crop moves, then
+    stopped to frame 47. SH3, same scene, camera, and crop: up to
+    1,526 changed pixels a frame (1.192% of the crop, worst grey
+    step 37) because the fitted box rescaled the texel grid every
+    frame. A second playback moves the caster itself while the
+    distant box still grows the AABB.
+    """
+
+    FLAT = {"base_color": "#b8b8b8", "roughness": 1.0,
+            "metalness": 0.0, "texture": "none", "style": "none",
+            "params": {}, "wear": {}}
+    CROP = (120, 100, 520, 420)
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = (QtWidgets.QApplication.instance()
+                    or QtWidgets.QApplication([]))
+        from light_engine import viewport as viewport_mod
+        cls.vp_mod = viewport_mod
+
+    def _pump(self, n=6):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(n):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(15)
+
+    def _vp(self):
+        vp = self.vp_mod.Viewport()
+        vp.resize(640, 480); vp.show(); self._pump()
+        vp.set_gizmo_suppressed(True)
+        return vp
+
+    def _close(self, vp):
+        vp.cleanup_gl(); vp.close(); vp.deleteLater(); self._pump(3)
+
+    def _grab(self, vp, frame, full=True):
+        from PySide6 import QtGui
+        vp.set_frame(frame)
+        if full:
+            with vp.full_quality():
+                vp.update(); self._pump(3); img = vp.grabFramebuffer()
+        else:
+            vp.update(); self._pump(3); img = vp.grabFramebuffer()
+        self.assertFalse(img.isNull())
+        return img.convertToFormat(QtGui.QImage.Format_RGBA8888)
+
+    def _obj(self, shape, params=None, pos=None, rot=None, color=None):
+        o = scene_mod.new_object(shape, position=pos, params=params)
+        if rot:
+            o["rotation"] = rot
+        o["material"] = dict(self.FLAT)
+        if color:
+            o["material"]["base_color"] = color
+        return o
+
+    def _scene(self, light=None):
+        s = scene_mod.new_scene()
+        s["lights"][0]["intensity"] = 0.25
+        floor = self._obj("plane", {"size": [800.0, 600.0]})
+        caster = self._obj("box", {"size": [36.0, 36.0, 150.0]},
+                           pos=[-60, 0, 75], rot=[0, 0, 18],
+                           color="#d020d0")
+        distant = self._obj("box", {"size": [30.0, 30.0, 60.0]},
+                            pos=[430, 220, 30])
+        anim_mod.set_key(s, distant["id"], "position", 0,
+                         [430, 220, 30])
+        anim_mod.set_key(s, distant["id"], "position", 31,
+                         [455, 220, 30])
+        anim_mod.set_key(s, distant["id"], "position", 47,
+                         [455, 220, 30])
+        if light is None:
+            light = scene_mod.new_light(
+                "sun", name="Sun", rotation=[38.0, 0.0, -32.0],
+                params={"intensity": 2.0, "shadow": True})
+            light["id"] = "light-sun"
+        s["objects"] = [floor, caster, distant, light]
+        return s
+
+    @staticmethod
+    def _diff(a, b, crop):
+        x0, y0, x1, y1 = crop
+        data_a, stride_a = bytes(a.bits()), a.bytesPerLine()
+        data_b, stride_b = bytes(b.bits()), b.bytesPerLine()
+        changed = worst = 0
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                i, j = y * stride_a + x * 4, y * stride_b + x * 4
+                step = max(abs(data_a[i + k] - data_b[j + k])
+                           for k in range(3))
+                if step:
+                    changed += 1
+                    worst = max(worst, step)
+        return changed, 100.0 * changed / ((x1 - x0) * (y1 - y0)), worst
+
+    def test_snap_math_at_every_ladder_size(self):
+        mod = self.vp_mod
+        self.assertEqual(mod.SHADOW_EXTENT_STEPS_PER_OCTAVE, 8)
+        for size in (2048, 1024, 512):
+            low, high = mod.snap_shadow_axis(-513.2, 611.7, size, 123.4)
+            extent = high - low
+            texel = extent / size
+            self.assertLessEqual(low, -513.2)
+            self.assertGreaterEqual(high, 611.7)
+            # A fixed extent rung, not the fitted span in disguise,
+            # and never more than one rung of headroom.
+            rung = math.log2(extent) * 8
+            self.assertAlmostEqual(rung, round(rung), places=9)
+            self.assertLess(extent / 1124.9, 2.0 ** (1.0 / 8.0) + 0.01)
+            # The absolute low edge is a whole number of texels.
+            cells = (low - 123.4) / texel
+            self.assertAlmostEqual(cells, round(cells), places=7)
+            # The same world interval seen from a moved eye snaps to
+            # the same absolute grid, and a small AABB change inside
+            # the rung changes neither texel size nor boundaries.
+            moved = mod.snap_shadow_axis(-413.2, 711.7, size, 223.4)
+            self.assertAlmostEqual(moved[0] - 223.4, low - 123.4,
+                                   places=7)
+            grown = mod.snap_shadow_axis(-520.0, 625.0, size, 123.4)
+            self.assertAlmostEqual(grown[1] - grown[0], extent,
+                                   places=7)
+            shift = (grown[0] - low) / texel
+            self.assertAlmostEqual(shift, round(shift), places=7)
+        # Scale-free: a tiny prop and a huge site take the same
+        # relative rungs, with no scene-size cap anywhere.
+        for span in (3.0, 30.0, 3000.0, 300000.0):
+            low, high = mod.snap_shadow_axis(0.0, span, 2048)
+            self.assertGreaterEqual(high - low, span)
+            self.assertLess((high - low) / span, 1.11)
+        for bad in ((0.0, 0.0, 2048), (5.0, 1.0, 2048),
+                    (0.0, 1.0, 0), (0.0, float("inf"), 2048)):
+            with self.assertRaises(ValueError):
+                mod.snap_shadow_axis(*bad)
+
+    def test_matrix_grid_static_moving_aabb_and_lights(self):
+        vp = self._vp()
+        try:
+            scene = self._scene()
+            # A brighter undesignated point must not steal the map.
+            lamp = scene_mod.new_light(
+                "point", name="Lamp", position=[200, -200, 300],
+                params={"intensity": 5.0, "shadow": False})
+            scene["objects"].append(lamp)
+            vp.set_scene(scene)
+            self.assertEqual(vp._shadow_light()["id"], "light-sun")
+            vp.set_frame(0)
+            first = vp._light_space_matrix().data()
+            # A static scene describes the identical box every time.
+            self.assertEqual(vp._light_space_matrix().data(), first)
+            aabb0 = vp._scene_aabb()
+            vp.set_frame(31)
+            grown = vp._light_space_matrix().data()
+            self.assertGreater(vp._scene_aabb()[1][0], aabb0[1][0])
+            # Basis and texel size unchanged by the grown AABB; the
+            # box may only step by whole texels (2/2048 of NDC).
+            for i in range(12):
+                self.assertAlmostEqual(grown[i], first[i], places=6)
+            for data in (first, grown):
+                for i in (12, 13, 14):
+                    cells = data[i] * 1024.0
+                    self.assertAlmostEqual(cells, round(cells),
+                                           places=3)
+            # Every shadow rung snaps against its own map size and
+            # keeps the same world extent here.
+            for level, size in ((0, 2048), (1, 1024), (2, 512)):
+                vp._quality_pinned = None
+                vp._set_quality_level(level)
+                vp.set_frame(31)
+                data = vp._light_space_matrix().data()
+                for i in range(12):
+                    self.assertAlmostEqual(data[i], grown[i], places=6)
+                for i in (12, 13, 14):
+                    cells = data[i] * size / 2.0
+                    self.assertAlmostEqual(cells, round(cells),
+                                           places=3)
+            vp._set_quality_level(0)
+            # Spot and point designated lights take the same snapped
+            # box. (A point's basis still aims at the scene centre,
+            # C3's one-map approximation; its grid is whole texels.)
+            lights = (
+                scene_mod.new_light(
+                    "spot", name="Spot", position=[-250, -250, 450],
+                    rotation=[38.0, 0.0, -32.0],
+                    params={"intensity": 2.0, "shadow": True}),
+                scene_mod.new_light(
+                    "point", name="Key", position=[-300, -300, 400],
+                    params={"intensity": 2.0, "shadow": True}),
+            )
+            for light in lights:
+                vp.set_scene(self._scene(light))
+                self.assertEqual(vp._shadow_light()["id"], light["id"])
+                for frame in (0, 31):
+                    vp.set_frame(frame)
+                    data = vp._light_space_matrix().data()
+                    for i in (12, 13, 14):
+                        cells = data[i] * 1024.0
+                        self.assertAlmostEqual(cells, round(cells),
+                                               places=3)
+        finally:
+            self._close(vp)
+
+    def test_48_frame_playback_static_crop_does_not_shimmer(self):
+        vp = self._vp()
+        try:
+            vp.set_scene(self._scene())
+            vp.target = (-25.0, 25.0, 10.0); vp.distance = 210.0
+            vp.azimuth = -90.0; vp.elevation = 48.0
+            images = [self._grab(vp, frame) for frame in range(48)]
+            diffs = [self._diff(images[i], images[i + 1], self.CROP)
+                     for i in range(47)]
+            motion, stopped = diffs[:31], diffs[31:]
+            print(f"SH4 playback crop: motion max "
+                  f"{max(d[0] for d in motion)} px / "
+                  f"{max(d[1] for d in motion):.4f}% / grey "
+                  f"{max(d[2] for d in motion)} (SH3 1526 px / "
+                  f"1.192% / grey 37); stopped max "
+                  f"{max(d[0] for d in stopped)} px")
+            # Measured 15 px, 0.012%, one grey level: float32 matrix
+            # rounding as the box steps whole texels, not a moving
+            # edge. The plan's stopped bound is 1%; it is exactly 0.
+            self.assertLess(max(d[1] for d in motion), 0.1)
+            self.assertLessEqual(max(d[2] for d in motion), 2)
+            self.assertLess(max(d[1] for d in stopped), 1.0)
+            self.assertEqual(max(d[0] for d in stopped), 0)
+            self.assertLess(self._diff(images[0], images[31],
+                                       self.CROP)[1], 0.1)
+        finally:
+            self._close(vp)
+
+    def test_moving_edge_tracks_object_and_shadows_off(self):
+        vp = self._vp()
+        try:
+            scene = self._scene()
+            caster = scene["objects"][1]
+            anim_mod.set_key(scene, caster["id"], "position", 0,
+                             [-60, 0, 75])
+            anim_mod.set_key(scene, caster["id"], "position", 31,
+                             [-29, 0, 75])
+            anim_mod.set_key(scene, caster["id"], "position", 47,
+                             [-29, 0, 75])
+            vp.set_scene(scene)
+            vp.target = (-10.0, 25.0, 10.0); vp.distance = 260.0
+            vp.azimuth = -90.0; vp.elevation = 48.0
+            centroids = []
+            for frame in range(48):
+                img = self._grab(vp, frame)
+                data, stride = bytes(img.bits()), img.bytesPerLine()
+                xs = []
+                for y in range(80, 430):
+                    for x in range(150, 560):
+                        i = y * stride + x * 4
+                        r, g, b = data[i], data[i + 1], data[i + 2]
+                        if r < 110 and abs(r - g) < 12 \
+                                and abs(r - b) < 12:
+                            xs.append(x)
+                self.assertGreater(len(xs), 5000)
+                centroids.append(sum(xs) / len(xs))
+            steps = [centroids[i + 1] - centroids[i]
+                     for i in range(47)]
+            print(f"SH4 moving shadow centroid: "
+                  f"{centroids[0]:.2f} -> {centroids[31]:.2f} px, "
+                  f"steps {min(steps[:31]):.3f}.."
+                  f"{max(steps[:31]):.3f} px, stopped "
+                  f"{max(abs(s) for s in steps[31:]):.3f}")
+            # One centimetre a frame on screen is about 2.35 px.
+            # Measured steps stay 2.10..2.71 px, always forward:
+            # the edge travels with the box, never stalls and then
+            # jumps a texel to catch up.
+            self.assertGreater(centroids[31] - centroids[0], 60.0)
+            self.assertGreater(min(steps[:31]), 1.5)
+            self.assertLess(max(steps[:31]), 3.2)
+            self.assertEqual(max(abs(s) for s in steps[31:]), 0.0)
+            # Shadows off is still off, and exactly the non-casting
+            # picture; snapping never resurrects a map.
+            vp._quality_pinned = None
+            vp._set_quality_level(3)
+            off = self._grab(vp, 31, full=False)
+            self.assertIsNone(vp._shadow_size)
+            self.assertIsNone(vp._shadow_tex)
+            bare = copy.deepcopy(scene)
+            for o in scene_mod.geometry_objects(bare):
+                o["cast_shadow"] = False
+            vp.set_scene(bare)
+            vp.target = (-10.0, 25.0, 10.0); vp.distance = 260.0
+            vp.azimuth = -90.0; vp.elevation = 48.0
+            self.assertEqual(
+                self._diff(off, self._grab(vp, 31, full=False),
+                           (0, 0, 640, 480)), (0, 0.0, 0))
         finally:
             self._close(vp)
 

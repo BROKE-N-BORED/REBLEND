@@ -792,7 +792,7 @@ def _shadow_head():
 // axis, and the bigger axis wins. That keeps the offset right at
 // every scene size and every ladder rung with no second uniform
 // to go stale. The depth pass keeps its polygon offset; this is
-// the receiver half. SH4 still owns texel snapping. Fragments
+// the receiver half. SH4 snaps the box this reads to whole texels. Fragments
 // outside the light frustum are lit.
 float shadowFactor(vec4 lightSpacePos, vec3 geometricNormal,
                    vec3 L) {

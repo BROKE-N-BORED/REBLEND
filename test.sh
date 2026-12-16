@@ -205,6 +205,12 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
   run "C40b QtShadowBias remaining 2" \
     test_light_engine.QtShadowBiasTests.test_leg_contact_no_peter_panning \
     test_light_engine.QtShadowBiasTests.test_poisson_bias_and_ladder_shadows_off
+  run "C41a QtShadowSnap first 2" \
+    test_light_engine.QtShadowSnapTests.test_snap_math_at_every_ladder_size \
+    test_light_engine.QtShadowSnapTests.test_matrix_grid_static_moving_aabb_and_lights
+  run "C41b QtShadowSnap remaining 2" \
+    test_light_engine.QtShadowSnapTests.test_48_frame_playback_static_crop_does_not_shimmer \
+    test_light_engine.QtShadowSnapTests.test_moving_edge_tracks_object_and_shadows_off
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

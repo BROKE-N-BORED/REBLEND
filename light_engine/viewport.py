@@ -334,6 +334,49 @@ LIGHT_ICON_HIGHLIGHT_COLOR = (1.0, 0.85, 0.2)
 LIGHT_ICON_PICK_RADIUS_PX = 20.0
 
 
+# Shadow texel snapping (SH4). Rounding the edges of a box whose
+# size is still fitted continuously to the scene would not stop
+# shimmer: every AABB change would still change the size of a texel.
+# Each ortho extent therefore steps up to the next eighth of an
+# octave (at most about 9% of headroom, at any scene scale), and the
+# low edge sits on that extent's texel grid in absolute light-basis
+# coordinates. Small AABB changes then leave both the texel size and
+# every texel boundary where they were; only growing past a rung
+# rescales the map, once, instead of rescaling it every frame.
+SHADOW_EXTENT_STEPS_PER_OCTAVE = 8
+
+
+def snap_shadow_axis(low, high, map_size, translation=0.0):
+    """Snap one fitted shadow axis to whole texels (SH4).
+
+    ``low`` and ``high`` are view-space centimetres. A view coordinate
+    is ``basis . world + translation``, so subtracting the view
+    matrix's translation gives absolute light-basis coordinates:
+    the grid stays nailed to the world even when the sun's eye moves
+    with the scene centre. The returned view-space interval always
+    contains the fitted one, its extent is a fixed rung, and its
+    absolute low edge is a whole number of texels of ``map_size``. If aligning the low edge makes
+    the first rung a hair too small, the next rung is used.
+    """
+    low, high = float(low), float(high)
+    translation = float(translation)
+    map_size = int(map_size)
+    if (not all(math.isfinite(v) for v in (low, high, translation))
+            or high <= low or map_size <= 0):
+        raise ValueError("bad shadow axis")
+    absolute_low = low - translation
+    absolute_high = high - translation
+    steps = SHADOW_EXTENT_STEPS_PER_OCTAVE
+    rung = math.ceil(math.log2(high - low) * steps)
+    while True:
+        extent = 2.0 ** (rung / steps)
+        texel = extent / map_size
+        start = math.floor(absolute_low / texel) * texel
+        if start + extent >= absolute_high:
+            return start + translation, start + extent + translation
+        rung += 1
+
+
 def probe_shadow_filter(texture_class=None):
     """SH2 binding probe: (filter, reason).
 
@@ -3063,7 +3106,15 @@ class Viewport(QOpenGLWidget):
         direction from its position; a sun has no position in the
         maths, so its eye sits back along its direction from the
         scene centre by the scene diagonal plus 100 cm. All three
-        share the old ortho fitting and margin. This is still one
+        share the old ortho fitting and margin, then SH4 snaps the
+        fitted box: each sideways extent steps to a fixed rung and
+        its low edge to a whole texel of the active map in absolute
+        light-basis coordinates, and the depth extent takes the same
+        rungs so SH3's normalised bias does not breathe with the
+        AABB either. A point light's one ortho map still aims at the
+        scene centre (C3), so a centre that moves still turns that
+        approximation; snapping removes the texel-grid shimmer, it
+        does not invent a cube map. This is still one
         ortho map -- no picker, cache, cube map, or perspective
         spot map is smuggled in here. A spot pointed wholly away
         from the geometry has no positive depth range and returns
@@ -3125,9 +3176,25 @@ class Viewport(QOpenGLWidget):
         far = -min(zs) + margin
         if far <= near:
             return None
+        # SH4: snap against the map this paint really uses. The
+        # shadows-off rungs never paint a map; the full size only
+        # keeps a direct call describing the same box L0 would.
+        # QMatrix4x4.data() is column-major, so 12 and 13 are the
+        # view translation the absolute grid is measured against.
+        map_size = self._effective_quality()[0] or SHADOW_MAP_SIZE
+        translation = view.data()
+        left, right = snap_shadow_axis(
+            min(xs) - margin, max(xs) + margin, map_size,
+            translation[12])
+        bottom, top = snap_shadow_axis(
+            min(ys) - margin, max(ys) + margin, map_size,
+            translation[13])
+        # Distances run against view Z, hence the negated
+        # translation; the planes land on the same world grid.
+        near, far = snap_shadow_axis(near, far, map_size,
+                                     -translation[14])
         proj = QtGui.QMatrix4x4()
-        proj.ortho(min(xs) - margin, max(xs) + margin,
-                   min(ys) - margin, max(ys) + margin, near, far)
+        proj.ortho(left, right, bottom, top, near, far)
         return proj * view
 
     def _render_shadow_map(self, gl, light_space):
