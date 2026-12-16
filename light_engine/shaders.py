@@ -9,7 +9,8 @@ Five programs, all GLSL 330:
   so Reblend imposes no light cap and never drops one silently),
   roughness/metalness response, procedural texture sampling,
   fitted ACES tone mapping (T4), one shadow map from the
-  designated shadow light (T5), and the seven image PBR maps
+  designated shadow light (T5; SH2 filtering, SH3 slope-scaled
+  and normal-offset bias), and the seven image PBR maps
   (TX — base colour, normal, roughness, metalness, AO, alpha cutout,
   emissive), every one gated on its own flag uniform so a material
   with no maps runs the original math in the original order and
@@ -110,6 +111,7 @@ __LIGHT_UNIFORMS__
 uniform vec3 uViewPos;
 uniform float uExposure;
 __SHADOW_SAMPLER__
+uniform mat4 uLightSpace;
 uniform int uUseShadow;
 uniform int uLayoutMode;
 uniform vec2 uLayoutSize;
@@ -570,6 +572,10 @@ void main() {
     if (!gl_FrontFacing) {
         N = -N;
     }
+    // The surface's own normal, before any map bends N (SH3): the
+    // shadow bias and normal offset belong to the real geometry,
+    // so a painted bump never wobbles a shadow edge.
+    vec3 geometricNormal = N;
     vec3 albedo = uBaseColor;
     // Image maps (TX). Every value a map can feed starts at exactly
     // what the original math used — metalness the uniform, AO 1,
@@ -747,28 +753,88 @@ _SHADOW_SAMPLERS = {
     "poisson": "uniform sampler2D uShadowMap;",
 }
 
-_SHADOW_HEAD = """// Shadow test (T5, SH2): 1.0 lit, 0.0 fully in shadow. The bias
-// is deliberately the old fixed 0.001: SH3 owns bias, SH4 owns
-// texel snapping. Fragments outside the light frustum are lit.
-float shadowFactor(vec4 lightSpacePos) {
+# SH3 bias constants, one source for both filter paths. The depth
+# bias is in the shadow map's own 0..1 depth, whose ortho box fits
+# the scene each paint, so it already grows with the scene instead
+# of meaning a fixed number of centimetres. The normal offset is
+# in shadow texels (the shader turns a texel back into centimetres
+# from the light matrix), so it follows the map size and the scene
+# the same way: a draft 512 map offsets more than the full 2048,
+# because its texels really are bigger. Tuned from the measured
+# proofs in the SH3 tests, not by eye: the old fixed 0.001 left
+# terminator acne on a curved surface, and more than this starts
+# eating the contact under a leg.
+SHADOW_BIAS_SLOPE = 0.004
+SHADOW_BIAS_MIN = 0.0004
+SHADOW_NORMAL_OFFSET_TEXELS = 2.0
+SHADOW_NORMAL_OFFSET_START = 0.45
+
+
+def _shadow_head():
+    return """// Shadow test (T5, SH2, SH3): 1.0 lit, 0.0 fully in shadow.
+// Bias (SH3) is slope-scaled, max(k * (1 - NdotL), min), on the
+// geometric normal -- a surface square to the light needs almost
+// none, a grazing one needs the most, which is exactly where the
+// old fixed 0.001 both acned curved terminators and spent contact
+// it did not need to spend on flat floors. On top of that the
+// sample point steps off the surface along its own normal
+// (normal-offset bias), but only once the surface is really
+// grazing: the depth pass polygon offset already carries shallow
+// slopes (measured: flat and tilted planes had no acne at all),
+// and moving an ordinary floor's sample point only shifts its
+// shadow edges and eats contact. Past the start the offset grows
+// with the square of how grazing the surface is, up to the full
+// texels at a terminator, so the taps read the map beside the
+// surface instead of across its
+// own faceted depth. A texel in centimetres comes from the light
+// matrix itself: each of its first two rows maps centimetres to
+// clip space, so 2 / (map size * row length) is one texel on that
+// axis, and the bigger axis wins. That keeps the offset right at
+// every scene size and every ladder rung with no second uniform
+// to go stale. The depth pass keeps its polygon offset; this is
+// the receiver half. SH4 still owns texel snapping. Fragments
+// outside the light frustum are lit.
+float shadowFactor(vec4 lightSpacePos, vec3 geometricNormal,
+                   vec3 L) {
     if (uUseShadow == 0) {
         return 1.0;
     }
-    vec3 proj = lightSpacePos.xyz / lightSpacePos.w * 0.5 + 0.5;
+    vec2 mapSize = vec2(textureSize(uShadowMap, 0));
+    vec2 texel = 1.0 / mapSize;
+    float NdotL = clamp(dot(geometricNormal, L), 0.0, 1.0);
+    vec3 lightRowX = vec3(uLightSpace[0][0], uLightSpace[1][0],
+                          uLightSpace[2][0]);
+    vec3 lightRowY = vec3(uLightSpace[0][1], uLightSpace[1][1],
+                          uLightSpace[2][1]);
+    float texelWorld = max(
+        2.0 / (mapSize.x * max(length(lightRowX), 1e-9)),
+        2.0 / (mapSize.y * max(length(lightRowY), 1e-9)));
+    float grazing = clamp(
+        ((1.0 - NdotL) - __OFFSET_START__)
+        / (1.0 - __OFFSET_START__), 0.0, 1.0);
+    vec4 samplePos = lightSpacePos + uLightSpace * vec4(
+        geometricNormal * (texelWorld * __OFFSET_TEXELS__
+                           * grazing * grazing), 0.0);
+    vec3 proj = samplePos.xyz / samplePos.w * 0.5 + 0.5;
     if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0
         || proj.z > 1.0) {
         return 1.0;
     }
-    float bias = 0.001;
+    float bias = max(__BIAS_SLOPE__ * (1.0 - NdotL), __BIAS_MIN__);
     float shadow = 0.0;
-    vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0));
-"""
-_SHADOW_FACTORS = {
+""".replace("__OFFSET_TEXELS__", f"{SHADOW_NORMAL_OFFSET_TEXELS:.6f}") \
+        .replace("__BIAS_SLOPE__", f"{SHADOW_BIAS_SLOPE:.6f}") \
+        .replace("__BIAS_MIN__", f"{SHADOW_BIAS_MIN:.6f}") \
+        .replace("__OFFSET_START__",
+                 f"{SHADOW_NORMAL_OFFSET_START:.6f}")
+
+
+_SHADOW_TAILS = {
     # Hardware PCF: depth texture is CompareRefToTexture /
     # CompareLessEqual with Linear filtering, so every one of the
     # 2x2 half-texel taps is a bilinear 2x2 depth comparison, so
     # the ramp keeps roughly the old 3x3 width instead of widening.
-    "hardware": _SHADOW_HEAD + """    for (int x = 0; x <= 1; ++x) {
+    "hardware": """    for (int x = 0; x <= 1; ++x) {
         for (int y = 0; y <= 1; ++y) {
             shadow += texture(uShadowMap, vec3(
                 proj.xy + (vec2(x, y) - 0.5) * texel,
@@ -780,7 +846,7 @@ _SHADOW_FACTORS = {
     # Only for a PySide6 build without texture comparison: 16
     # precomputed Poisson-disk taps, rotated per pixel so error is
     # stable noise rather than bands. Radius matches old extent.
-    "poisson": _SHADOW_HEAD + """    vec2 disk[16] = vec2[](
+    "poisson": """    vec2 disk[16] = vec2[](
         vec2(-0.94201624, -0.39906216), vec2(0.94558609, -0.76890725),
         vec2(-0.09418410, -0.92938870), vec2(0.34495938, 0.29387760),
         vec2(-0.91588581, 0.45771432), vec2(-0.81544232, -0.87912464),
@@ -801,6 +867,13 @@ _SHADOW_FACTORS = {
     return shadow / 16.0;
 }""",
 }
+
+
+def _shadow_factor(shadow_filter):
+    """The one shadowFactor() for a filter: the shared SH3 bias
+    head plus that filter's taps, so the hardware and Poisson
+    paths can never drift into two different biases."""
+    return _shadow_head() + _SHADOW_TAILS[shadow_filter]
 
 
 def pbr_lite_frag(light_count, shadow_filter="hardware"):
@@ -942,7 +1015,7 @@ uniform vec4 uLightParams[__LIGHT_COUNT__];""".replace(
         // map. Every other light, and ambient above, stays
         // unshadowed; -1 matches no element.
         float shadow = (i == uShadowLightIndex)
-            ? shadowFactor(vLightSpacePos) : 1.0;
+            ? shadowFactor(vLightSpacePos, geometricNormal, L) : 1.0;
         color += shadow * attenuation * uLightColor[i]
                * (diffuse + specular) * NdotL;
     }""".replace("__LIGHT_COUNT__", str(light_count))
@@ -952,7 +1025,7 @@ uniform vec4 uLightParams[__LIGHT_COUNT__];""".replace(
             .replace("__SHADOW_SAMPLER__",
                      _SHADOW_SAMPLERS[shadow_filter])
             .replace("__SHADOW_FACTOR__",
-                     _SHADOW_FACTORS[shadow_filter]))
+                     _shadow_factor(shadow_filter)))
 
 
 # The launch/default program and the source existing tests inspect:

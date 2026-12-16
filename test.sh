@@ -50,7 +50,8 @@ run "A2 headless" \
   test_light_engine.MeshPrecisionTests \
   test_light_engine.ImageMapTests \
   test_light_engine.LightObjectTests \
-  test_light_engine.ShadowFilterTests
+  test_light_engine.ShadowFilterTests \
+  test_light_engine.ShadowBiasTests
 run "B2 headless" \
   test_light_engine.ObjImportTests test_light_engine.GlbImportTests \
   test_light_engine.ObjExportTests test_light_engine.GlbExportTests \
@@ -198,6 +199,12 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
   run "C39b QtShadowFilter remaining 2" \
     test_light_engine.QtShadowFilterTests.test_ladder_shadows_off_and_sandbox_cost \
     test_light_engine.QtShadowFilterTests.test_poisson_path_really_renders_shadow
+  run "C40a QtShadowBias first 2" \
+    test_light_engine.QtShadowBiasTests.test_sloped_plane_and_roof_cone_have_no_acne \
+    test_light_engine.QtShadowBiasTests.test_sphere_terminator_acne_measured_down
+  run "C40b QtShadowBias remaining 2" \
+    test_light_engine.QtShadowBiasTests.test_leg_contact_no_peter_panning \
+    test_light_engine.QtShadowBiasTests.test_poisson_bias_and_ladder_shadows_off
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

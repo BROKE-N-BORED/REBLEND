@@ -271,9 +271,13 @@ given, the example tabletop scene opens.
   light is named in a warning instead of dropped in silence.
   Imported .glb lights are still skipped with a warning too.
   Shadow edges use hardware depth-comparison filtering when
-  available, with a rotated 16-tap fallback. This smooths the
-  ramp but does not add shadow resolution, a picker, slope bias,
-  or texel snapping.
+  available, with a rotated 16-tap fallback, and the shadow bias
+  follows the surface angle: almost none square to the light, the
+  most at a grazing terminator, where the sample point also steps
+  off the surface along its own normal. That kills the striped
+  self-shadow acne on curved and sloped surfaces without lifting
+  shadows off the floor they touch. It does not add shadow
+  resolution, a picker, or texel snapping.
 - Timeline: Play / Pause, scrub the slider, Add key / Delete key store
   the selected object's transform at the current frame.
 - File menu: New, Open, Save, Import mesh (.obj / .glb), Export mesh,
