@@ -109,7 +109,7 @@ uniform vec3 uAmbient;
 __LIGHT_UNIFORMS__
 uniform vec3 uViewPos;
 uniform float uExposure;
-uniform sampler2D uShadowMap;
+__SHADOW_SAMPLER__
 uniform int uUseShadow;
 uniform int uLayoutMode;
 uniform vec2 uLayoutSize;
@@ -201,34 +201,7 @@ vec3 aces(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
-// Shadow test (T5): 1.0 lit, 0.0 fully in shadow. The fragment's
-// light-space position is compared against the shadow light's depth
-// map with a 3x3 PCF average, which softens the shadow edge. The
-// bias keeps a surface from shadowing itself (shadow acne); the
-// shadow pass also uses slope-scale polygon offset for the same
-// reason. Fragments outside the light frustum are lit — the ortho
-// box covers the scene, so that only happens off the edges.
-float shadowFactor(vec4 lightSpacePos) {
-    if (uUseShadow == 0) {
-        return 1.0;
-    }
-    vec3 proj = lightSpacePos.xyz / lightSpacePos.w * 0.5 + 0.5;
-    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0
-        || proj.z > 1.0) {
-        return 1.0;
-    }
-    float bias = 0.001;
-    float shadow = 0.0;
-    vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0));
-    for (int x = -1; x <= 1; ++x) {
-        for (int y = -1; y <= 1; ++y) {
-            float depth = texture(uShadowMap,
-                                  proj.xy + vec2(x, y) * texel).r;
-            shadow += (proj.z - bias > depth) ? 0.0 : 1.0;
-        }
-    }
-    return shadow / 9.0;
-}
+__SHADOW_FACTOR__
 
 // Layouts (PO4): when a layout is active, the pattern is sampled
 // from the object's own surface in real centimetres instead of the
@@ -766,7 +739,71 @@ __LIGHT_LOOP__
 LIGHT_TYPE_CODES = {"point": 0, "sun": 1, "spot": 2}
 
 
-def pbr_lite_frag(light_count):
+
+SHADOW_FILTERS = ("hardware", "poisson")
+
+_SHADOW_SAMPLERS = {
+    "hardware": "uniform sampler2DShadow uShadowMap;",
+    "poisson": "uniform sampler2D uShadowMap;",
+}
+
+_SHADOW_HEAD = """// Shadow test (T5, SH2): 1.0 lit, 0.0 fully in shadow. The bias
+// is deliberately the old fixed 0.001: SH3 owns bias, SH4 owns
+// texel snapping. Fragments outside the light frustum are lit.
+float shadowFactor(vec4 lightSpacePos) {
+    if (uUseShadow == 0) {
+        return 1.0;
+    }
+    vec3 proj = lightSpacePos.xyz / lightSpacePos.w * 0.5 + 0.5;
+    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0
+        || proj.z > 1.0) {
+        return 1.0;
+    }
+    float bias = 0.001;
+    float shadow = 0.0;
+    vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0));
+"""
+_SHADOW_FACTORS = {
+    # Hardware PCF: depth texture is CompareRefToTexture /
+    # CompareLessEqual with Linear filtering, so every one of the
+    # 2x2 half-texel taps is a bilinear 2x2 depth comparison, so
+    # the ramp keeps roughly the old 3x3 width instead of widening.
+    "hardware": _SHADOW_HEAD + """    for (int x = 0; x <= 1; ++x) {
+        for (int y = 0; y <= 1; ++y) {
+            shadow += texture(uShadowMap, vec3(
+                proj.xy + (vec2(x, y) - 0.5) * texel,
+                proj.z - bias));
+        }
+    }
+    return shadow / 4.0;
+}""",
+    # Only for a PySide6 build without texture comparison: 16
+    # precomputed Poisson-disk taps, rotated per pixel so error is
+    # stable noise rather than bands. Radius matches old extent.
+    "poisson": _SHADOW_HEAD + """    vec2 disk[16] = vec2[](
+        vec2(-0.94201624, -0.39906216), vec2(0.94558609, -0.76890725),
+        vec2(-0.09418410, -0.92938870), vec2(0.34495938, 0.29387760),
+        vec2(-0.91588581, 0.45771432), vec2(-0.81544232, -0.87912464),
+        vec2(-0.38277543, 0.27676845), vec2(0.97484398, 0.75648379),
+        vec2(0.44323325, -0.97511554), vec2(0.53742981, -0.47373420),
+        vec2(-0.26496911, -0.41893023), vec2(0.79197514, 0.19090188),
+        vec2(-0.24188840, 0.99706507), vec2(-0.81409955, 0.91437590),
+        vec2(0.19984126, 0.78641367), vec2(0.14383161, -0.14100790));
+    float angle = fract(sin(dot(gl_FragCoord.xy,
+        vec2(12.9898, 78.233))) * 43758.5453) * 6.28318530718;
+    mat2 rotation = mat2(cos(angle), -sin(angle),
+                         sin(angle), cos(angle));
+    for (int i = 0; i < 16; ++i) {
+        float depth = texture(uShadowMap, proj.xy
+            + (rotation * disk[i]) * texel * 1.5).r;
+        shadow += (proj.z - bias > depth) ? 0.0 : 1.0;
+    }
+    return shadow / 16.0;
+}""",
+}
+
+
+def pbr_lite_frag(light_count, shadow_filter="hardware"):
     """The PBR fragment source for exactly ``light_count`` lights.
 
     There is deliberately no maximum here: the arrays and loop are
@@ -803,6 +840,10 @@ def pbr_lite_frag(light_count):
             or not isinstance(light_count, int) or light_count < 0:
         raise ValueError(
             f"light_count must be a non-negative int: {light_count!r}")
+    if shadow_filter not in SHADOW_FILTERS:
+        raise ValueError(
+            f"shadow_filter must be one of {SHADOW_FILTERS}: "
+            f"{shadow_filter!r}")
     if light_count == 0:
         uniforms = """// Lights (C3): none visible. The shadow index stays
 // (-1) so the viewport has one uniform contract at every count.
@@ -907,7 +948,11 @@ uniform vec4 uLightParams[__LIGHT_COUNT__];""".replace(
     }""".replace("__LIGHT_COUNT__", str(light_count))
     return (_PBR_LITE_FRAG_TEMPLATE
             .replace("__LIGHT_UNIFORMS__", uniforms)
-            .replace("__LIGHT_LOOP__", loop))
+            .replace("__LIGHT_LOOP__", loop)
+            .replace("__SHADOW_SAMPLER__",
+                     _SHADOW_SAMPLERS[shadow_filter])
+            .replace("__SHADOW_FACTOR__",
+                     _SHADOW_FACTORS[shadow_filter]))
 
 
 # The launch/default program and the source existing tests inspect:
@@ -1162,7 +1207,7 @@ def _compile_sources(name, vert_src, frag_src):
     return prog
 
 
-def compile_program(name):
+def compile_program(name, shadow_filter="hardware"):
     """Compile and link one program by name. Needs a current GL
     context. Raises ShaderError on any failure. ``pbr_lite`` here
     is the default 3-light form; the viewport asks
@@ -1171,19 +1216,22 @@ def compile_program(name):
         vert_src, frag_src = PROGRAMS[name]
     except KeyError:
         raise ShaderError(f"Unknown shader program: {name}") from None
+    if name == "pbr_lite":
+        frag_src = pbr_lite_frag(3, shadow_filter)
     return _compile_sources(name, vert_src, frag_src)
 
 
-def compile_pbr_lite(light_count):
+def compile_pbr_lite(light_count, shadow_filter="hardware"):
     """Compile the PBR program for exactly ``light_count`` visible
     lights (C3). No count is refused here: if this card cannot
     compile or link the uniforms, ShaderError carries its log and
     the viewport shows that instead of dropping lights."""
     return _compile_sources(
         f"pbr_lite, {light_count} lights",
-        PBR_LITE_VERT, pbr_lite_frag(light_count))
+        PBR_LITE_VERT, pbr_lite_frag(light_count, shadow_filter))
 
 
-def compile_all():
+def compile_all(shadow_filter="hardware"):
     """Compile and link every program. Returns {name: program}."""
-    return {name: compile_program(name) for name in PROGRAMS}
+    return {name: compile_program(name, shadow_filter)
+            for name in PROGRAMS}

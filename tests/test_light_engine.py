@@ -1530,12 +1530,12 @@ class ShadowTests(unittest.TestCase):
 
     def test_pbr_lite_fragment_samples_shadow_map(self):
         _vert, frag = shaders.PROGRAMS["pbr_lite"]
-        self.assertIn("uniform sampler2D uShadowMap", frag)
+        self.assertIn("uniform sampler2DShadow uShadowMap", frag)
         self.assertIn("uniform int uUseShadow", frag)
         self.assertIn("shadowFactor", frag)
-        # 3x3 PCF: nine taps averaged.
+        # SH2 hardware PCF: four half-texel comparison taps.
         self.assertIn("textureSize(uShadowMap, 0)", frag)
-        self.assertIn("shadow / 9.0", frag)
+        self.assertIn("shadow / 4.0", frag)
         # Only the designated shadow light is shadowed (C3: the
         # migrated Key in an old scene, named by index, never a
         # hard-coded slot 0).
@@ -14110,17 +14110,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-sh2", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-sh3", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-sh2-RELEASE.zip",
+            "name": "REBLEND-v0.2-sh3-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-sh2-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-sh3-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14134,7 +14134,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-sh2", with_sha=True):
+    def _release(self, tag="v0.2-sh3", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14168,7 +14168,7 @@ class UpdaterTests(unittest.TestCase):
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-sh2"):
+    def _stage(self, tmp, app=None, tag="v0.2-sh3"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14192,27 +14192,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-c3, so the updater
+        # Pinned: this tree ships as v0.2-sh2, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-c3")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-sh2")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-c3")
+        payload = _release_payload(tag="v0.2-sh2")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-c3")
+        self.assertEqual(result["latest"], "v0.2-sh2")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-sh2")).encode()}))
+                    _release_payload(tag="v0.2-sh3")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-sh2")
+        self.assertEqual(result["latest"], "v0.2-sh3")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14281,10 +14281,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-sh2", "assets": [
+        payload = {"tag_name": "v0.2-sh3", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-sh2-RELEASE.zip",
+            {"name": "REBLEND-v0.2-sh3-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14363,7 +14363,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-sh2")
+            self.assertEqual(pending["tag"], "v0.2-sh3")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14373,7 +14373,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-sh2",
+            release = {"tag": "v0.2-sh3",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14395,7 +14395,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-sh2",
+            release = {"tag": "v0.2-sh3",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14411,7 +14411,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-sh2",
+            release = {"tag": "v0.2-sh3",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14429,7 +14429,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-sh2",
+            release = {"tag": "v0.2-sh3",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14449,12 +14449,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-sh2")
+            self.assertEqual(result["tag"], "v0.2-sh3")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-sh2",
+            self.assertIn("v0.2-sh3",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14497,7 +14497,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-sh2", "sha256": digest,
+                {"tag": "v0.2-sh3", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14516,7 +14516,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-sh2", "sha256": digest,
+                {"tag": "v0.2-sh3", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14541,7 +14541,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-sh2", "sha256": digest,
+                {"tag": "v0.2-sh3", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14567,7 +14567,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-sh2"}))
+                json.dumps({"tag": "v0.2-sh3"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14681,7 +14681,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-sh2", with_sha=True):
+    def _release(self, tag="v0.2-sh3", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14731,15 +14731,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-c3",
-                    "release": self._release(tag="v0.2-c3")}
+            return {"state": "current", "latest": "v0.2-sh2",
+                    "release": self._release(tag="v0.2-sh2")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-c3", self._infos[0][1])
+        self.assertIn("v0.2-sh2", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14759,8 +14759,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-c3",
-                    "release": self._release(tag="v0.2-c3")}
+            return {"state": "current", "latest": "v0.2-sh2",
+                    "release": self._release(tag="v0.2-sh2")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14789,14 +14789,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-sh2",
+            return {"state": "newer", "latest": "v0.2-sh3",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-sh2", self._questions[0][1])
+        self.assertIn("v0.2-sh3", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14807,7 +14807,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-sh2",
+            return {"state": "newer", "latest": "v0.2-sh3",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14915,7 +14915,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-sh2")
+            self.assertEqual(pending["tag"], "v0.2-sh3")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14927,7 +14927,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-c3",
+            return {"state": "current", "latest": "v0.2-sh2",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -21611,7 +21611,7 @@ class QtLightObjectTests(unittest.TestCase):
             before = copy.deepcopy(scene)
             real = shaders.compile_pbr_lite
             vp._show_shader_error = lambda: None
-            shaders.compile_pbr_lite = lambda count: (
+            shaders.compile_pbr_lite = lambda count, shadow_filter="hardware": (
                 _ for _ in ()).throw(shaders.ShaderError(
                     "too many uniforms"))
             try:
@@ -21700,6 +21700,177 @@ class QtLightObjectTests(unittest.TestCase):
                                         target=target)), 50)
         finally:
             self._close_vp(vp)
+
+
+class ShadowFilterTests(unittest.TestCase):
+    """SH2 shader paths; bias and snapping remain later tasks."""
+
+    def test_hardware_pcf_source(self):
+        frag = shaders.pbr_lite_frag(3, "hardware")
+        self.assertIn("uniform sampler2DShadow uShadowMap;", frag)
+        self.assertIn("proj.z - bias", frag)
+        self.assertIn("(vec2(x, y) - 0.5) * texel", frag)
+        self.assertIn("shadow / 4.0", frag)
+        self.assertIn("float bias = 0.001;", frag)
+        self.assertNotIn("__SHADOW", frag)
+
+    def test_poisson_fallback_source(self):
+        frag = shaders.pbr_lite_frag(5, "poisson")
+        self.assertIn("uniform sampler2D uShadowMap;", frag)
+        self.assertNotIn("sampler2DShadow", frag)
+        self.assertIn("vec2 disk[16]", frag)
+        self.assertIn("gl_FragCoord.xy", frag)
+        self.assertIn("rotation * disk[i]", frag)
+        self.assertIn("shadow / 16.0", frag)
+        self.assertIn("float bias = 0.001;", frag)
+        self.assertIn("uLightPos[5]", frag)
+
+    def test_unknown_filter_refused_and_probe_wired(self):
+        with self.assertRaises(ValueError):
+            shaders.pbr_lite_frag(3, "blur")
+        source = (HERE / "light_engine" / "viewport.py").read_text()
+        self.assertIn("def probe_shadow_filter", source)
+        self.assertIn("CompareRefToTexture", source)
+        self.assertIn("CompareLessEqual", source)
+        self.assertIn("compile_all(self._shadow_filter)", source)
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtShadowFilterTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        from light_engine import viewport as viewport_mod
+        cls.vp_mod = viewport_mod
+
+    def _pump(self, n=6):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(n):
+            QtWidgets.QApplication.processEvents(); QtCore.QThread.msleep(20)
+
+    def _vp(self, filter_name=None, size=(775, 646)):
+        vp = self.vp_mod.Viewport()
+        if filter_name:
+            vp._shadow_filter = filter_name
+            vp._shadow_filter_reason = "test-forced path"
+        vp.resize(*size); vp.show(); self._pump()
+        return vp
+
+    def _close(self, vp):
+        vp.cleanup_gl(); vp.close(); vp.deleteLater(); self._pump(3)
+
+    def _tavern(self, vp):
+        scene = scene_mod.load_scene(str(EXAMPLE))
+        for obj in scene["objects"]:
+            if isinstance(obj.get("material"), dict):
+                obj["material"] = {
+                    "base_color": "#b8b8b8", "roughness": 1.0,
+                    "metalness": 0.0, "texture": "none",
+                    "style": "none", "params": {}, "wear": {}}
+        vp.set_scene(scene); vp.target = (0.0, 0.0, 0.0)
+        vp.distance = 100.0; vp.azimuth = -126.0; vp.elevation = 29.0
+        vp.set_gizmo_suppressed(True)
+        return scene
+
+    def _grab(self, vp, full=True):
+        from PySide6 import QtGui
+        if full:
+            with vp.full_quality():
+                vp.update(); self._pump(4); img = vp.grabFramebuffer()
+        else:
+            vp.update(); self._pump(4); img = vp.grabFramebuffer()
+        self.assertFalse(img.isNull())
+        return img.convertToFormat(QtGui.QImage.Format_RGBA8888)
+
+    def test_probe_and_allocated_hardware_texture(self):
+        from PySide6.QtOpenGL import QOpenGLTexture
+        self.assertEqual(self.vp_mod.probe_shadow_filter()[0], "hardware")
+        fake = type("Fake", (), {})
+        name, reason = self.vp_mod.probe_shadow_filter(fake)
+        self.assertEqual(name, "poisson"); self.assertIn("missing", reason)
+        vp = self._vp(size=(320, 320))
+        try:
+            tex = vp._shadow_tex
+            self.assertEqual(vp.shadow_filter_info()[0], "hardware")
+            self.assertEqual(tex.comparisonMode(),
+                             QOpenGLTexture.ComparisonMode.CompareRefToTexture)
+            self.assertEqual(tex.comparisonFunction(),
+                             QOpenGLTexture.ComparisonFunction.CompareLessEqual)
+            self.assertEqual(tex.minificationFilter(), QOpenGLTexture.Linear)
+            self.assertEqual(tex.magnificationFilter(), QOpenGLTexture.Linear)
+        finally:
+            self._close(vp)
+
+    def test_fixed_tavern_edge_ramp_measured(self):
+        # C3 baseline, same flat-material tavern/camera/scan line:
+        # x257..281 intermediate, 5 levels, runs 5/4/4/4/8 px.
+        # Flat materials isolate shadow from procedural texture.
+        vp = self._vp()
+        try:
+            scene = self._tavern(vp); img = self._grab(vp)
+            self.assertEqual(len(scene_mod.light_objects(scene)), 3)
+            self.assertIsNotNone(vp._shadow_light())
+            row = [img.pixelColor(x, 350).red() for x in range(240, 300)]
+            lo, hi = row[0], row[-1]
+            edge = [(240+i, v) for i, v in enumerate(row) if lo < v < hi]
+            levels = sorted({v for _x, v in edge})
+            runs = []
+            for _x, v in edge:
+                if runs and runs[-1][0] == v: runs[-1][1] += 1
+                else: runs.append([v, 1])
+            width = edge[-1][0] - edge[0][0] + 1
+            print(f"SH2 sandbox edge y=350 lo={lo} hi={hi} "
+                  f"x={edge[0][0]}..{edge[-1][0]} width={width} "
+                  f"levels={len(levels)} max_run={max(n for _v,n in runs)}")
+            self.assertGreaterEqual(len(levels), 6)
+            self.assertLessEqual(max(n for _v, n in runs), 2)
+            # Honest zoom limit: width is 20 px, not plan section 3's
+            # 8 px; one 2048 texel is several screen pixels here.
+            self.assertLess(width, 25)
+            self.assertEqual([x for x, _v in edge],
+                             list(range(edge[0][0], edge[-1][0] + 1)))
+        finally:
+            self._close(vp)
+
+    def test_ladder_shadows_off_and_sandbox_cost(self):
+        import time
+        vp = self._vp()
+        try:
+            self._tavern(vp); images = {}
+            for level, size in ((0, 2048), (1, 1024), (2, 512), (3, None)):
+                vp._quality_pinned = None; vp._set_quality_level(level)
+                images[level] = self._grab(vp, full=False)
+                self.assertEqual(vp._shadow_size, size)
+                self.assertEqual(vp._shadow_tex is None, size is None)
+            diff = sum(images[0].pixel(x, 350) != images[3].pixel(x, 350)
+                       for x in range(775))
+            self.assertGreater(diff, 50)
+            vp._set_quality_level(0); self._grab(vp)
+            start = time.perf_counter()
+            for _ in range(5): self._grab(vp)
+            ms = (time.perf_counter() - start) * 200.0
+            print(f"SH2 sandbox llvmpipe grab cost {ms:.2f} ms/frame "
+                  "(not Joshua-PC cost)")
+            self.assertTrue(math.isfinite(ms) and ms > 0)
+        finally:
+            self._close(vp)
+
+    def test_poisson_path_really_renders_shadow(self):
+        vp = self._vp("poisson")
+        try:
+            scene = self._tavern(vp); on = self._grab(vp)
+            self.assertEqual(vp.shadow_filter_info()[0], "poisson")
+            self.assertIsNone(vp._shader_error)
+            bare = copy.deepcopy(scene)
+            for obj in scene_mod.geometry_objects(bare):
+                obj["cast_shadow"] = False
+            vp.set_scene(bare); off = self._grab(vp)
+            diff = sum(on.pixel(x, 350) != off.pixel(x, 350)
+                       for x in range(775))
+            self.assertGreater(diff, 50)
+        finally:
+            self._close(vp)
 
 
 if __name__ == "__main__":

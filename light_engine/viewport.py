@@ -334,6 +334,30 @@ LIGHT_ICON_HIGHLIGHT_COLOR = (1.0, 0.85, 0.2)
 LIGHT_ICON_PICK_RADIUS_PX = 20.0
 
 
+def probe_shadow_filter(texture_class=None):
+    """SH2 binding probe: (filter, reason).
+
+    Hardware PCF needs both comparison setters/getters and both
+    enum values. Missing any piece selects rotated Poisson-16;
+    initializeGL also verifies the allocated texture really kept
+    comparison mode before compiling the hardware shader.
+    """
+    cls = QOpenGLTexture if texture_class is None else texture_class
+    needed = ("setComparisonMode", "setComparisonFunction",
+              "comparisonMode", "comparisonFunction",
+              "ComparisonMode", "ComparisonFunction")
+    missing = [name for name in needed if not hasattr(cls, name)]
+    if not missing:
+        if not hasattr(cls.ComparisonMode, "CompareRefToTexture"):
+            missing.append("ComparisonMode.CompareRefToTexture")
+        if not hasattr(cls.ComparisonFunction, "CompareLessEqual"):
+            missing.append("ComparisonFunction.CompareLessEqual")
+    if missing:
+        return ("poisson", "QOpenGLTexture comparison binding "
+                f"missing {', '.join(missing)}")
+    return ("hardware", "QOpenGLTexture comparison binding present")
+
+
 def _interleaved(mesh):
     """Pack position/normal/uv soup into one float array (8 floats/vert)."""
     pos, nor, uv = mesh["positions"], mesh["normals"], mesh["uvs"]
@@ -577,6 +601,9 @@ class Viewport(QOpenGLWidget):
         self._shadow_tex = None
         self._shadow_error = None
         self._shadow_size = SHADOW_MAP_SIZE
+        self._shadow_filter, self._shadow_filter_reason = \
+            probe_shadow_filter()
+        self._shadow_comparison_failed = False
         # Frame stats (UI10) + self-tuning quality (UI11).
         # _frame_times holds the last FRAME_STATS_WINDOW paint costs
         # in ms. _skip_next_frame_time drops the first paint after a
@@ -2383,15 +2410,26 @@ class Viewport(QOpenGLWidget):
         gl.glEnable(GL_DEPTH_TEST)
         gl.glEnable(GL_PROGRAM_POINT_SIZE)
         gl.glClearColor(0.09, 0.09, 0.10, 1.0)
+        # SH2: allocate/verify comparison texture before choosing
+        # sampler type. A binding that exists but does not stick
+        # falls back for real, instead of compiling a shadow
+        # sampler over an ordinary depth texture.
+        self._build_shadow_map()
+        if self._shadow_filter == "hardware" \
+                and self._shadow_comparison_failed:
+            self._shadow_filter = "poisson"
+            self._shadow_filter_reason = (
+                "QOpenGLTexture comparison mode did not stick "
+                "on the allocated depth texture")
+            self._build_shadow_map()
         try:
-            self._programs = shader_mod.compile_all()
+            self._programs = shader_mod.compile_all(self._shadow_filter)
             self._pbr_programs = {3: self._programs["pbr_lite"]}
         except shader_mod.ShaderError as exc:
             self._shader_error = str(exc)
             QtCore.QTimer.singleShot(0, self._show_shader_error)
             return
         self._build_selection_vao()
-        self._build_shadow_map()
 
     def _show_shader_error(self):
         """Plain error dialog, once per failure, when the renderer
@@ -2645,6 +2683,10 @@ class Viewport(QOpenGLWidget):
         level = 0 if self._quality_override else self._quality_level
         return level, shadow_size, scale
 
+    def shadow_filter_info(self):
+        """(filter, reason): hardware PCF or Poisson fallback."""
+        return self._shadow_filter, self._shadow_filter_reason
+
     def _effective_quality(self):
         if self._quality_override:
             return QUALITY_LEVELS[0]
@@ -2790,7 +2832,8 @@ class Viewport(QOpenGLWidget):
             return None
         if prog is None:
             try:
-                prog = shader_mod.compile_pbr_lite(light_count)
+                prog = shader_mod.compile_pbr_lite(
+                    light_count, self._shadow_filter)
                 if light_count:
                     names = ["uShadowLightIndex"]
                     for i in range(light_count):
@@ -2906,14 +2949,30 @@ class Viewport(QOpenGLWidget):
         and _shadow_error says why in plain words.
         """
         gl = self._gl
+        self._shadow_comparison_failed = False
         try:
             tex = QOpenGLTexture(QOpenGLTexture.Target2D)
             tex.setFormat(QOpenGLTexture.D32F)
             tex.setSize(size, size)
-            tex.setMinificationFilter(QOpenGLTexture.Nearest)
-            tex.setMagnificationFilter(QOpenGLTexture.Nearest)
+            if self._shadow_filter == "hardware":
+                tex.setMinificationFilter(QOpenGLTexture.Linear)
+                tex.setMagnificationFilter(QOpenGLTexture.Linear)
+                tex.setComparisonMode(
+                    QOpenGLTexture.ComparisonMode.CompareRefToTexture)
+                tex.setComparisonFunction(
+                    QOpenGLTexture.ComparisonFunction.CompareLessEqual)
+            else:
+                tex.setMinificationFilter(QOpenGLTexture.Nearest)
+                tex.setMagnificationFilter(QOpenGLTexture.Nearest)
             tex.setWrapMode(QOpenGLTexture.ClampToEdge)
             tex.allocateStorage()
+            if self._shadow_filter == "hardware" and (
+                    tex.comparisonMode() != QOpenGLTexture.ComparisonMode.CompareRefToTexture
+                    or tex.comparisonFunction() != QOpenGLTexture.ComparisonFunction.CompareLessEqual
+                    or tex.minificationFilter() != QOpenGLTexture.Linear
+                    or tex.magnificationFilter() != QOpenGLTexture.Linear):
+                self._shadow_comparison_failed = True
+                raise RuntimeError("depth comparison mode did not stick")
             if not tex.isCreated():
                 raise RuntimeError("the depth texture did not allocate")
             fbo = QOpenGLFramebufferObject(
@@ -3374,11 +3433,11 @@ class Viewport(QOpenGLWidget):
         # Shadow map on texture unit 1 (T5); material textures stay
         # on unit 0. With no shadow map (build failed), the light
         # space is the identity and every object renders unshadowed.
+        _set_scalar(gl, prog, "uShadowMap", 1)
         if light_space is not None and self._shadow_tex is not None:
             prog.setUniformValue("uLightSpace", light_space)
             gl.glActiveTexture(GL_TEXTURE1)
             self._shadow_tex.bind()
-            _set_scalar(gl, prog, "uShadowMap", 1)
             gl.glActiveTexture(GL_TEXTURE0)
         else:
             prog.setUniformValue("uLightSpace", QtGui.QMatrix4x4())

@@ -270,6 +270,10 @@ given, the example tabletop scene opens.
   .obj or .glb: those exports carry geometry, and every skipped
   light is named in a warning instead of dropped in silence.
   Imported .glb lights are still skipped with a warning too.
+  Shadow edges use hardware depth-comparison filtering when
+  available, with a rotated 16-tap fallback. This smooths the
+  ramp but does not add shadow resolution, a picker, slope bias,
+  or texel snapping.
 - Timeline: Play / Pause, scrub the slider, Add key / Delete key store
   the selected object's transform at the current frame.
 - File menu: New, Open, Save, Import mesh (.obj / .glb), Export mesh,
