@@ -301,7 +301,8 @@ QUALITY_LEVEL_LABELS = ("Shadows: Full", "Shadows: High",
                         "Shadows: Off, smaller picture",
                         "Shadows: Off, half-size picture")
 
-# Quality modes (R2: the wheel's Depth page, UI15's surface).
+# Quality modes (R2's wheel Depth page and UI15's info-row
+# buttons, the same one setting).
 # "auto" is the tuner itself; the other three pin the ladder to a
 # fixed level — Final is the top rung, Balanced the old full
 # quality, Draft shadows off at three-quarter render scale.

@@ -125,6 +125,23 @@ QPushButton:flat:hover {
 QPushButton:flat:focus {
     border: 2px solid $ACCENT;
 }
+/* UI15: Draft / Balanced / Final / Auto as one segmented
+   control. The buttons touch, and the pick is unmistakable:
+   the cream accent filled, with dark words on it, instead of
+   the quiet checked border the toolbar toggles use. */
+QWidget#qualityControl QPushButton {
+    padding: 3px 8px;
+    border-radius: 0px;
+}
+QWidget#qualityControl QPushButton:checked {
+    background-color: $ACCENT;
+    color: $SURFACE;
+    border: 1px solid $ACCENT;
+    border-bottom: 2px solid $ACCENT;
+}
+QWidget#qualityControl QPushButton:focus {
+    border: 2px solid $ACCENT;
+}
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
     background-color: $SURFACE;
     color: $TEXT;

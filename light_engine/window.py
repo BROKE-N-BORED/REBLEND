@@ -48,7 +48,7 @@ from .textures import (FAMILIES, LAYOUT_DISPLAY, STYLES,
                        layouts_for_style, merged_layout_size,
                        merged_params, merged_wear, resolve_layout,
                        spacing_to_count, style_look, style_params)
-from .viewport import SHADING_MODES, Viewport
+from .viewport import QUALITY_LEVEL_LABELS, SHADING_MODES, Viewport
 from .wheel import Wheel, WheelSlice
 
 SOFT_TRI_BUDGET = 100000
@@ -1088,6 +1088,26 @@ class UpdateDownloader(QtCore.QObject):
             pass  # the window went away mid-download; drop it
 
 
+class _QualityControl(QtWidgets.QWidget):
+    """UI15's Draft / Balanced / Final / Auto buttons as one
+    segmented control.
+
+    It reports no minimum width on purpose. The buttons, the
+    longest shadow words, the frame readout, and the counts
+    cannot all hold one row in a 900 px window (measured: the
+    window minimum would pass 900 px styled and unstyled), so
+    a normal minimum here would stop the window shrinking at
+    all. Instead the window measures the centre pane and moves
+    this whole control to the line under the info row before
+    anything could clip, and back into the row, between the
+    shadow words and the readout, when there is room again.
+    The control is never squeezed into the row it left.
+    """
+
+    def minimumSizeHint(self):
+        return QtCore.QSize(0, super().sizeHint().height())
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, scene=None, scene_path=None, settings=None):
         super().__init__()
@@ -1276,12 +1296,15 @@ class MainWindow(QtWidgets.QMainWindow):
         state = self._settings.value("window/splitter")
         if state is not None:
             self._splitter.restoreState(state)
-        # R2: the quality mode from the wheel's Depth page. An
-        # unknown stored value (an old build, a hand edit) falls
-        # back to auto rather than raising.
+        # R2: the quality mode from the wheel's Depth page, the
+        # same one setting UI15's info-row buttons pick. No
+        # stored value is a fresh install: Auto. An unknown
+        # stored value (an old build, a hand edit) falls back
+        # to auto rather than raising.
         mode = self._settings.value("quality/mode", "auto")
         if mode in ("auto", "final", "balanced", "draft"):
             self._viewport.set_quality_mode(mode)
+        self._refresh_quality_buttons()
 
     def _save_window_state(self):
         """UI3 (U5): save the geometry + splitter positions now, and
@@ -1729,7 +1752,67 @@ class MainWindow(QtWidgets.QMainWindow):
         self._frame_stats_label = QtWidgets.QLabel("")
         self._frame_stats_label.setVisible(False)
         info_row.addWidget(self._frame_stats_label)
+        self._info_row = info_row
         layout.addLayout(info_row)
+        # UI15: one tap trades the picture for speed, right in
+        # this row between the shadow words and the readout.
+        # This is the same one setting the wheel's Depth page
+        # already picks (R2) — the viewport's mode, persisted
+        # in QSettings — never a second one: every surface goes
+        # through _apply_quality_mode, which puts them all back
+        # in step. Draft, Balanced, and Final pin rungs 4, 1,
+        # and 0 until the user picks again; Auto is the tuner,
+        # free across all six rungs, and the fresh-install
+        # default. A pick is app state only: no scene change,
+        # no undo step, no unsaved mark, and renders and
+        # exports still use the top level.
+        self._quality_control = _QualityControl()
+        self._quality_control.setObjectName("qualityControl")
+        control_row = QtWidgets.QHBoxLayout(self._quality_control)
+        control_row.setContentsMargins(0, 0, 0, 0)
+        control_row.setSpacing(0)
+        self._quality_buttons = {}
+        quality_group = QtWidgets.QButtonGroup(self)
+        quality_group.setExclusive(True)
+        for mode, label, tip in (
+                ("draft", "Draft",
+                 "Fastest. Shadows off and a smaller picture, "
+                 "until you pick again. Renders and exports "
+                 "still use the top level."),
+                ("balanced", "Balanced",
+                 "A full-size picture with high shadows, until "
+                 "you pick again. Renders and exports still "
+                 "use the top level."),
+                ("final", "Final",
+                 "Sharpest. Full shadows and a full-size "
+                 "picture, until you pick again."),
+                ("auto", "Auto",
+                 "Reblend steps the shadows and the picture "
+                 "size down when frames run slow and back up "
+                 "when they are fast. Renders and exports "
+                 "still use the top level.")):
+            btn = QtWidgets.QPushButton(label)
+            btn.setCheckable(True)
+            btn.setToolTip(tip)
+            btn.clicked.connect(
+                lambda _checked=False, m=mode:
+                self._apply_quality_mode(m))
+            quality_group.addButton(btn)
+            self._quality_buttons[mode] = btn
+            control_row.addWidget(btn)
+        self._refresh_quality_buttons()
+        # The line the control wraps to when the centre pane is
+        # too narrow for the whole row (see _QualityControl).
+        # Hidden while the control sits in the row, so a normal
+        # window looks exactly like one info row.
+        self._quality_wrap = QtWidgets.QWidget()
+        wrap_row = QtWidgets.QHBoxLayout(self._quality_wrap)
+        wrap_row.setContentsMargins(0, 0, 0, 0)
+        wrap_row.addStretch(1)
+        wrap_row.addWidget(self._quality_control)
+        self._quality_inline = False
+        layout.addWidget(self._quality_wrap)
+        pane.installEventFilter(self)
         # The soft-budget warning gets its own line, only while
         # it has something to say (SH5): in the row it was the
         # longest text there, and a heavy scene in a narrow
@@ -3358,6 +3441,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._budget_label.setText("")
             self._budget_label.setStyleSheet("")
             self._budget_label.setVisible(False)
+        # UI15: longer counts can be what no longer fits.
+        self._place_quality_control()
 
     def _refresh_quality_label(self):
         # SH5: display only. The viewport fires this the moment
@@ -3367,6 +3452,80 @@ class MainWindow(QtWidgets.QMainWindow):
         text = self._viewport.quality_label()
         if self._quality_label.text() != text:
             self._quality_label.setText(text)
+            # UI15: the longest words can be what wraps the
+            # buttons under the row, and short ones bring them
+            # back when there is room.
+            self._place_quality_control()
+
+    def _refresh_quality_buttons(self):
+        # UI15: the picked button is the viewport's one mode,
+        # whoever picked it — these buttons, the wheel's Depth
+        # page, or the remembered setting at launch.
+        button = self._quality_buttons.get(self._viewport.quality_mode)
+        if button is not None and not button.isChecked():
+            button.setChecked(True)
+
+    def _place_quality_control(self):
+        """UI15: keep the Draft / Balanced / Final / Auto
+        buttons in the info row, between the shadow words and
+        the frame readout, whenever the whole row really fits
+        the centre pane; move the whole control to the line
+        under it when it would not.
+
+        Measured, not guessed: the counts at their full text
+        width, the longest shadow words there are, the
+        buttons, and room for the widest readout, plus the
+        row's own spacing and the pane's margins. Reserving
+        the longest words and readout from the start is what
+        keeps the viewport still: the readout arriving after
+        the first paints, or the tuner stepping to longer
+        words, never moves the buttons or resizes the picture
+        under a drag. Nothing is clipped, the counts still
+        wrap whole in the row they keep, and a small margin on
+        the way back stops the control hopping lines while a
+        splitter sits right on the edge. Display only.
+        """
+        control = getattr(self, "_quality_control", None)
+        if control is None:
+            return
+        pane = self._center_pane
+        margins = pane.layout().contentsMargins()
+        counts = self._tri_label
+        words = self._quality_label.fontMetrics()
+        readout = self._frame_stats_label
+        needed = (margins.left() + margins.right()
+                  + counts.fontMetrics().horizontalAdvance(
+                      counts.text())
+                  + max(words.horizontalAdvance(label)
+                        for label in QUALITY_LEVEL_LABELS)
+                  + control.sizeHint().width()
+                  + max(readout.sizeHint().width(),
+                        readout.fontMetrics().horizontalAdvance(
+                            "1000 fps \u00b7 1000.0 ms"))
+                  + 3 * self._info_row.spacing())
+        inline = pane.width() >= needed + (
+            0 if self._quality_inline else 16)
+        if inline == self._quality_inline:
+            return
+        self._quality_inline = inline
+        if inline:
+            self._quality_wrap.layout().removeWidget(control)
+            # Between the shadow words and the frame readout.
+            self._info_row.insertWidget(2, control)
+            self._quality_wrap.setVisible(False)
+        else:
+            self._info_row.removeWidget(control)
+            self._quality_wrap.layout().addWidget(control)
+            self._quality_wrap.setVisible(True)
+
+    def eventFilter(self, obj, event):
+        # UI15: the centre pane resizing — the window, or a
+        # splitter drag — is when the info row can stop or
+        # start fitting.
+        if obj is getattr(self, "_center_pane", None) \
+                and event.type() == QtCore.QEvent.Resize:
+            self._place_quality_control()
+        return super().eventFilter(obj, event)
 
     def _refresh_frame_stats(self):
         # Live measurements (UI10): the viewport's rolling average,
@@ -3376,12 +3535,21 @@ class MainWindow(QtWidgets.QMainWindow):
         # have a new number, so the label follows the same beat.
         self._refresh_light_cost()
         fps, avg_ms, _n = self._viewport.frame_stats()
+        was = (self._frame_stats_label.isHidden(),
+               self._frame_stats_label.sizeHint().width())
         if fps is None:
             self._frame_stats_label.setVisible(False)
-            return
-        self._frame_stats_label.setText(
-            f"{fps:.0f} fps · {avg_ms:.1f} ms")
-        self._frame_stats_label.setVisible(True)
+        else:
+            self._frame_stats_label.setText(
+                f"{fps:.0f} fps · {avg_ms:.1f} ms")
+            self._frame_stats_label.setVisible(True)
+        # UI15: the readout arriving, leaving, or changing
+        # width can be what the row fits around. The numbers
+        # move on every paint; the layout only re-measures
+        # when their room really changed.
+        if was != (self._frame_stats_label.isHidden(),
+                   self._frame_stats_label.sizeHint().width()):
+            self._place_quality_control()
 
     def _update_frame_label(self):
         end = self.scene["animation"]["end_frame"]
@@ -5375,13 +5543,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self._viewport.update()
 
     def _apply_quality_mode(self, mode):
-        """Pick a quality mode from the wheel's Depth page (UI15):
-        pin the tuner ladder, or hand it back to Auto. The mode
-        persists in QSettings for the next launch."""
+        """Pick a quality mode (UI15): pin the tuner ladder, or
+        hand it back to Auto. The info-row buttons and the
+        wheel's Depth page both come through here, so there is
+        one setting and every surface shows the same pick. A
+        manual pick holds until Auto is picked — the tuner
+        never overrides it — and Auto resumes from the rung
+        the viewport stands on. The mode persists in QSettings
+        for the next launch. App state only: no scene change,
+        no undo step, no unsaved mark."""
         self._viewport.set_quality_mode(mode)
         if self._settings is not None:
             self._settings.setValue("quality/mode", mode)
             self._settings.sync()
+        self._refresh_quality_buttons()
+        self._sync_wheel()
 
     def _on_material_physics_changed(self, key, value):
         # A hand-edit (live-edit pattern, like the transform spins):

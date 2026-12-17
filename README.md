@@ -156,8 +156,9 @@ given, the example tabletop scene opens.
   across page switches. By default only the knobs that change
   the look most show; "Show all settings" on the Material page
   reveals every knob for the style, and switching back never
-  loses a value. The Depth page carries the quality toggles
-  (Draft / Balanced / Final / Auto). Emitter
+  loses a value. The Depth page carries the same Draft /
+  Balanced / Final / Auto pick as the info row under the
+  viewport — one setting, both surfaces in step. Emitter
   objects get an Emitter section
   with the preset and key facts, plus an Edit emitter button that
   opens the dedicated editor window (double-clicking an emitter in
@@ -363,11 +364,21 @@ given, the example tabletop scene opens.
   shadows off, then a lower render scale) and steps back up when
   frames are fast again, so a heavy scene stays interactive, and
   the label moves in the same frame as the step instead of the
-  change being silent. Draft, Balanced, and Final pin the level
-  and the label names the rung they pin, a remembered mode
-  included. The label is display only, not a new setting. Counts
-  wrap whole in a narrow window and the soft-budget warning has
-  its own line, so nothing in the row is clipped. Exported frames
+  change being silent. Beside the label, one tap picks the
+  speed (UI15): Draft is fastest (shadows off, a smaller
+  picture), Balanced is a full-size picture with high shadows,
+  Final is sharpest (full shadows), and Auto lets Reblend step
+  down and back up on its own. Auto is the fresh-install
+  default. A Draft, Balanced, or Final pick holds until you
+  pick again — Reblend never overrides it — Auto resumes from
+  the rung it stands on, and the pick is remembered for the
+  next launch. The wheel's Depth page picks the same one
+  setting, so the two always agree. A pick changes no scene
+  and pushes no undo step. Counts wrap whole in a narrow
+  window, the four buttons wrap whole to the line under the
+  row when the whole row would not fit, and the soft-budget
+  warning has its own line, so nothing is clipped and the
+  window is never forced wider. Exported frames
   and video always render at full quality, whatever level the
   viewport sits at; the label keeps naming the viewport's own
   rung through an export, so it neither flickers nor goes stale.
@@ -477,7 +488,7 @@ and the rest run.
 too big under load (a Qt test process grows about 50 MB per test and
 gets killed), so each group runs in its own process and the script
 fails if any group fails. The groups are A2/B2 (headless) and A1/C1/C2/
-C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b/C33a/C33b/C34a/C34b/C35a/C35b/C36a/C36b/C37a/C37b/C38a/C38b/C39a/C39b/C40a/C40b/C41a/C41b/C42a/C42b/C43a/C43b/C44a/C44b/C45a/C45b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests, MeshEditTests, ShadingModeTests, MeshConstructionTests, MeshPrecisionTests, ImageMapTests, LightObjectTests, shadow tests, AreaLightTests, and FilmLookTests ride in A2. The suite holds 866 tests. The drag
+C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b/C33a/C33b/C34a/C34b/C35a/C35b/C36a/C36b/C37a/C37b/C38a/C38b/C39a/C39b/C40a/C40b/C41a/C41b/C42a/C42b/C43a/C43b/C44a/C44b/C45a/C45b/C46a/C46b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests, MeshEditTests, ShadingModeTests, MeshConstructionTests, MeshPrecisionTests, ImageMapTests, LightObjectTests, shadow tests, AreaLightTests, and FilmLookTests ride in A2. The suite holds 870 tests. The drag
 tests run as two method lists (D1/D2) for the same reason. C25
 (QtPieMenu) was retired in R2 — the wheel replaces the pie menu.
 CI runs the

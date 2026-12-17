@@ -238,6 +238,12 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
   run "C45b QtQualityLabel remaining 2" \
     test_light_engine.QtQualityLabelTests.test_pinned_modes_restored_mode_and_export_return \
     test_light_engine.QtQualityLabelTests.test_gui_1366_and_smaller_fit_without_clipping
+  run "C46a QtOneTapQuality first 2" \
+    test_light_engine.QtOneTapQualityTests.test_each_tap_sets_rung_words_and_no_scene_change \
+    test_light_engine.QtOneTapQualityTests.test_pinned_holds_under_load_and_auto_resumes
+  run "C46b QtOneTapQuality remaining 2" \
+    test_light_engine.QtOneTapQualityTests.test_persistence_wheel_sync_and_export_return \
+    test_light_engine.QtOneTapQualityTests.test_gui_1366_and_smaller_fit_without_clipping
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."
