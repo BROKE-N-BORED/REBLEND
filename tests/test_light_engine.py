@@ -1468,7 +1468,8 @@ class PbrAcesTests(unittest.TestCase):
         _vert, frag = shaders.PROGRAMS["pbr_lite"]
         self.assertIn("aces(", frag)
         self.assertIn("uniform float uExposure;", frag)
-        self.assertIn("aces(color * uExposure)", frag)
+        self.assertIn("applyLook(color * uExposure)", frag)
+        self.assertIn("return aces(x);", frag)
 
     def test_fragment_is_energy_conserving(self):
         """Diffuse is scaled by one minus Fresnel and by one minus
@@ -1501,7 +1502,8 @@ class PbrAcesTests(unittest.TestCase):
         source = (HERE / "light_engine" / "viewport.py").read_text(
             encoding="utf-8")
         self.assertIn('"uExposure"', source)
-        self.assertIn("self._exposure", source)
+        self.assertIn("scene_mod.exposure_multiplier", source)
+        self.assertIn('"uLook"', source)
 
 
 class ShadowTests(unittest.TestCase):
@@ -7832,6 +7834,7 @@ class InspectorTextTests(unittest.TestCase):
                     "material_advanced", "density",
                     "friction", "restitution",
                     "cast_shadow", "receive_shadow", "emitter",
+                    "film_look", "film_exposure", "film_transparent",
                     "param_ring_spacing", "param_grain_strength",
                     "param_wobble", "param_speckle", "param_blotch",
                     "param_pattern_strength", "param_veins",
@@ -8028,11 +8031,11 @@ class QtInspectorTests(unittest.TestCase):
         # R2: the Material section is gone — the wheel is the
         # material editor now.
         self.assertEqual(set(window._sections),
-                         {"object", "transform", "light", "emitter",
-                          "physics"})
+                         {"film", "object", "transform", "light",
+                          "emitter", "physics"})
         for name, section in window._sections.items():
             self.assertTrue(section.is_expanded(), name)
-        for name in ("object", "transform"):
+        for name in ("film", "object", "transform"):
             self.assertTrue(window._sections[name].isVisible(), name)
         # A mug is not a light, so the Light section stays hidden.
         self.assertTrue(window._sections["light"].isHidden())
@@ -14110,17 +14113,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-c4", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-sh5", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-c4-RELEASE.zip",
+            "name": "REBLEND-v0.2-sh5-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-c4-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-sh5-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14134,7 +14137,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-c4", with_sha=True):
+    def _release(self, tag="v0.2-sh5", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14162,13 +14165,13 @@ class UpdaterTests(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as archive:
             archive.writestr("main.py", replace_main)
             archive.writestr("light_engine/__init__.py",
-                             "__version__ = \"0.2-c4\"\n")
+                             "__version__ = \"0.2-sh5\"\n")
             archive.writestr("newfile.txt", "new\n")
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-c4"):
+    def _stage(self, tmp, app=None, tag="v0.2-sh5"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14192,27 +14195,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-c6, so the updater
+        # Pinned: this tree ships as v0.2-c4, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-c6")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-c4")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-c6")
+        payload = _release_payload(tag="v0.2-c4")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-c6")
+        self.assertEqual(result["latest"], "v0.2-c4")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-c4")).encode()}))
+                    _release_payload(tag="v0.2-sh5")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-c4")
+        self.assertEqual(result["latest"], "v0.2-sh5")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14281,10 +14284,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-c4", "assets": [
+        payload = {"tag_name": "v0.2-sh5", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-c4-RELEASE.zip",
+            {"name": "REBLEND-v0.2-sh5-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14363,7 +14366,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-c4")
+            self.assertEqual(pending["tag"], "v0.2-sh5")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14373,7 +14376,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-c4",
+            release = {"tag": "v0.2-sh5",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14395,7 +14398,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-c4",
+            release = {"tag": "v0.2-sh5",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14411,7 +14414,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-c4",
+            release = {"tag": "v0.2-sh5",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14429,7 +14432,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-c4",
+            release = {"tag": "v0.2-sh5",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14449,12 +14452,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-c4")
+            self.assertEqual(result["tag"], "v0.2-sh5")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-c4",
+            self.assertIn("v0.2-sh5",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14497,7 +14500,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-c4", "sha256": digest,
+                {"tag": "v0.2-sh5", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14516,7 +14519,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-c4", "sha256": digest,
+                {"tag": "v0.2-sh5", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14541,7 +14544,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-c4", "sha256": digest,
+                {"tag": "v0.2-sh5", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14567,7 +14570,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-c4"}))
+                json.dumps({"tag": "v0.2-sh5"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14681,7 +14684,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-c4", with_sha=True):
+    def _release(self, tag="v0.2-sh5", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14731,15 +14734,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-c6",
-                    "release": self._release(tag="v0.2-c6")}
+            return {"state": "current", "latest": "v0.2-c4",
+                    "release": self._release(tag="v0.2-c4")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-c6", self._infos[0][1])
+        self.assertIn("v0.2-c4", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14759,8 +14762,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-c6",
-                    "release": self._release(tag="v0.2-c6")}
+            return {"state": "current", "latest": "v0.2-c4",
+                    "release": self._release(tag="v0.2-c4")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14789,14 +14792,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-c4",
+            return {"state": "newer", "latest": "v0.2-sh5",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-c4", self._questions[0][1])
+        self.assertIn("v0.2-sh5", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14807,7 +14810,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-c4",
+            return {"state": "newer", "latest": "v0.2-sh5",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14915,7 +14918,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-c4")
+            self.assertEqual(pending["tag"], "v0.2-sh5")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14927,7 +14930,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-c6",
+            return {"state": "current", "latest": "v0.2-c4",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -18814,7 +18817,7 @@ class ImageMapTests(unittest.TestCase):
         # before the tone curve.
         self.assertEqual(frag.count("*= ao;"), 2)
         self.assertLess(frag.index("color += emissive;"),
-                        frag.index("aces(color * uExposure)"))
+                        frag.index("applyLook(color * uExposure)"))
         self.assertIn("* uEmissiveStrength;", frag)
         # The depth pass carries no maps, which is why a cutout
         # still casts its full silhouette (documented, not hidden).
@@ -23192,6 +23195,461 @@ class QtAreaLightTests(unittest.TestCase):
         finally:
             window.close(); self._pump(3)
 
+
+class FilmLookTests(unittest.TestCase):
+    """C4 headless: film data, migration, exposure, shader."""
+
+    def test_defaults_malformed_and_round_trip(self):
+        self.assertEqual(scene_mod.new_scene()["film"],
+                         {"look": "aces", "exposure_stops": 0.0,
+                          "transparent_background": False})
+        old = scene_mod.new_scene("old")
+        del old["film"]
+        self.assertEqual(scene_mod.normalize_scene(old)["film"],
+                         scene_mod.default_film())
+        self.assertEqual(scene_mod.default_film("agx"),
+                         scene_mod.default_film())
+        self.assertEqual(scene_mod.default_film({
+            "look": "invented", "exposure_stops": True,
+            "transparent_background": "yes"}),
+            scene_mod.default_film())
+        for bad in (float("nan"), float("inf"), "bright", None):
+            self.assertEqual(scene_mod.default_film(
+                {"exposure_stops": bad})["exposure_stops"], 0.0)
+        # One bad field loses only itself, and typed stops past the
+        # slider travel are stored exactly in both directions.
+        self.assertEqual(scene_mod.default_film({
+            "look": "bogus", "exposure_stops": "12.5",
+            "transparent_background": True}),
+            {"look": "aces", "exposure_stops": 12.5,
+             "transparent_background": True})
+        for stops in (12.5, -20.25, 1000.0, -1000.0):
+            scene = scene_mod.new_scene("C4")
+            scene["film"] = {"look": "agx", "exposure_stops": stops,
+                             "transparent_background": True}
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "c4.json")
+                scene_mod.save_scene(scene, path)
+                back = scene_mod.load_scene(path)
+            self.assertEqual(back["film"], scene["film"])
+        self.assertEqual(
+            [label for _key, label in scene_mod.FILM_LOOKS],
+            ["Standard", "ACES Filmic", "AgX-like", "PBR Neutral",
+             "False Color"])
+
+    def test_exposure_math_and_shader_looks(self):
+        self.assertEqual(scene_mod.exposure_multiplier(0), 1.0)
+        self.assertEqual(scene_mod.exposure_multiplier(1), 2.0)
+        self.assertEqual(scene_mod.exposure_multiplier(-1), 0.5)
+        self.assertEqual(scene_mod.exposure_multiplier(12.5),
+                         2.0 ** 12.5)
+        # Stored stops are uncapped above; only finite shader
+        # arithmetic saturates, far past white or black.
+        self.assertTrue(math.isfinite(
+            scene_mod.exposure_multiplier(1000)))
+        self.assertGreater(scene_mod.exposure_multiplier(-1000), 0.0)
+        for count in (0, 3, 32):
+            frag = shaders.pbr_lite_frag(count)
+            self.assertIn("uniform int uLook;", frag)
+            self.assertIn("vec3 agxLike", frag)
+            self.assertIn("log2(max(x, vec3(1e-10)))", frag)
+            self.assertIn("vec3 pbrNeutral", frag)
+            self.assertIn("if (peak <= 0.8)", frag)
+            self.assertIn("vec3 falseColor", frag)
+            self.assertIn("applyLook(color * uExposure)", frag)
+            self.assertNotIn("uLut", frag)
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtFilmLookTests(unittest.TestCase):
+    """C4 measured looks, alpha, exports, and GUI."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = (QtWidgets.QApplication.instance()
+                    or QtWidgets.QApplication([]))
+        from light_engine.viewport import Viewport
+        from light_engine.window import MainWindow
+        cls.Viewport, cls.MainWindow = Viewport, MainWindow
+
+    def _pump(self, n=5):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(n):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(15)
+
+    def _scene(self, color="#402010", ambient=1.0, look="aces",
+               stops=0.0, transparent=False, material=None):
+        s = scene_mod.new_scene("C4")
+        s["lights"][0].update({"color": "#ffffff",
+                               "intensity": ambient})
+        mat = {"base_color": color, "roughness": 1.0,
+               "metalness": 0.0, "texture": "none", "style": "none"}
+        mat.update(material or {})
+        patch = scene_mod.new_object(
+            "box", name="Patch", params={"size": [240.0, 30.0, 240.0]},
+            material=mat)
+        patch.update({"id": "patch", "cast_shadow": False,
+                      "receive_shadow": False})
+        s["objects"] = [patch]
+        s["shadow_light_id"] = None
+        s["film"] = {"look": look, "exposure_stops": stops,
+                     "transparent_background": transparent}
+        return s
+
+    def _vp(self, w=480, h=360):
+        vp = self.Viewport(); vp.resize(w, h); vp.show()
+        vp.set_quality_mode("final"); self._pump(); return vp
+
+    def _close(self, vp):
+        vp.cleanup_gl(); vp.close(); vp.deleteLater(); self._pump(3)
+
+    def _render(self, vp, scene=None, base=None, frame=0):
+        from PySide6 import QtGui
+        if scene is not None:
+            vp.set_scene(scene, base_path=base)
+            vp.set_camera_position((0.0, -700.0, 0.0), (0.0, 0.0, 0.0))
+        vp.set_frame(frame)
+        with vp.full_quality():
+            vp.update(); self._pump(4); img = vp.grabFramebuffer()
+        self.assertFalse(img.isNull())
+        return img.convertToFormat(QtGui.QImage.Format_RGBA8888)
+
+    def _transparent(self, vp, scene=None, base=None, frame=0):
+        if scene is not None:
+            vp.set_scene(scene, base_path=base)
+            vp.set_camera_position((0.0, -700.0, 0.0), (0.0, 0.0, 0.0))
+        vp.set_frame(frame)
+        with vp.full_quality():
+            vp.update(); self._pump(4)
+            img = vp.grab_transparent_framebuffer()
+        self.assertFalse(img.isNull())
+        return img
+
+    @staticmethod
+    def _px(img, x=None, y=None):
+        # Offset from the middle: a grid axis crosses the exact
+        # centre of an opaque editor grab.
+        if x is None:
+            x = img.width() // 2 + 37
+        if y is None:
+            y = img.height() // 2 - 43
+        c = img.pixelColor(x, y)
+        return c.red(), c.green(), c.blue(), c.alpha()
+
+    @staticmethod
+    def _alpha_counts(img):
+        data, stride = bytes(img.bits()), img.bytesPerLine()
+        alphas = [data[y * stride + x * 4 + 3]
+                  for y in range(img.height())
+                  for x in range(img.width())]
+        return (alphas.count(0), alphas.count(255),
+                sum(0 < a < 255 for a in alphas))
+
+    @staticmethod
+    def _diff(a, b):
+        count = 0
+        for y in range(a.height()):
+            first = bytes(a.constScanLine(y))
+            second = bytes(b.constScanLine(y))
+            count += sum(first[x:x + 4] != second[x:x + 4]
+                         for x in range(0, a.width() * 4, 4))
+        return count
+
+    def test_looks_exposure_false_color_and_cost(self):
+        import time
+        vp = self._vp()
+        try:
+            hot = {look: self._px(self._render(vp, self._scene(
+                color="#ff0000", ambient=4.0, look=look)))
+                for look in scene_mod.FILM_LOOK_KEYS}
+            print(f"C4 hot red x4: {hot}")
+            self.assertEqual(len(set(hot.values())), 5)
+            self.assertEqual(hot["standard"][:3], (255, 1, 1))
+            self.assertLess(hot["aces"][0], 255)
+            # AgX-like desaturates the hot colour toward white.
+            saturation = lambda p: (max(p[:3]) - min(p[:3])) / max(p[:3])
+            self.assertLess(saturation(hot["agx"]),
+                            saturation(hot["aces"]) - 0.3)
+            # Standard hard-clips white at 1 and 4 alike; ACES
+            # still separates them through its shoulder.
+            white = {}
+            for look in ("standard", "aces", "agx", "pbr_neutral"):
+                white[look] = [self._px(self._render(vp, self._scene(
+                    color="#ffffff", ambient=a, look=look)))[0]
+                    for a in (1.0, 4.0)]
+            print(f"C4 white 1/4 red channel: {white}")
+            self.assertEqual(white["standard"], [255, 255])
+            self.assertLess(white["aces"][0], white["aces"][1])
+            self.assertLess(white["aces"][1], 255)
+            # Below its knee PBR Neutral is Standard byte for byte
+            # on the patch, colour included.
+            ordinary = {look: self._px(self._render(vp, self._scene(
+                color="#804020", look=look)))
+                for look in ("standard", "pbr_neutral", "aces", "agx")}
+            self.assertEqual(ordinary["pbr_neutral"],
+                             ordinary["standard"])
+            self.assertNotEqual(ordinary["aces"], ordinary["standard"])
+            # Exposure before the curve: in Standard, where the
+            # curve is only a clamp and nothing clips, +1 stop
+            # doubles every channel and -1 halves it, within the
+            # one byte the framebuffer rounding can move.
+            exposed = {stops: self._px(self._render(vp, self._scene(
+                look="standard", stops=stops)))
+                for stops in (-12.5, -1.0, 0.0, 1.0, 12.5)}
+            print(f"C4 Standard exposure: {exposed}")
+            for i in range(3):
+                self.assertLessEqual(
+                    abs(exposed[1.0][i] - 2 * exposed[0.0][i]), 1)
+                self.assertLessEqual(
+                    abs(2 * exposed[-1.0][i] - exposed[0.0][i]), 1)
+            self.assertEqual(exposed[12.5][:3], (255, 255, 255))
+            self.assertEqual(exposed[-12.5][:3], (0, 0, 0))
+            bands = [self._px(self._render(vp, self._scene(
+                color="#ffffff", ambient=a, look="false_color")))[:3]
+                for a in (0.0, 0.01, 0.05, 0.18, 0.5, 1.0, 2.0,
+                          4.0, 8.0)]
+            print(f"C4 False Color bands: {bands}")
+            self.assertEqual(bands, [
+                (64, 0, 128), (0, 0, 255), (0, 255, 255),
+                (0, 204, 0), (255, 255, 0), (255, 128, 0),
+                (255, 0, 0), (255, 0, 255), (255, 255, 255)])
+            costs = {}
+            for look in scene_mod.FILM_LOOK_KEYS:
+                self._render(vp, self._scene(look=look))
+                started = time.perf_counter()
+                for _ in range(10):
+                    vp.update(); self._app.processEvents()
+                    vp.grabFramebuffer()
+                costs[look] = (time.perf_counter() - started) * 100.0
+            print("C4 sandbox llvmpipe grab cost ms (noisy, no "
+                  f"regression claim): {costs}")
+            self.assertTrue(all(v > 0 for v in costs.values()))
+            self.assertIsNone(vp._shader_error)
+        finally:
+            self._close(vp)
+
+    def test_transparent_cutout_emissive_and_particles(self):
+        from PySide6 import QtGui
+        vp = self._vp()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                def picture(name, paint):
+                    img = QtGui.QImage(64, 64,
+                                       QtGui.QImage.Format_RGBA8888)
+                    for y in range(64):
+                        for x in range(64):
+                            img.setPixelColor(
+                                x, y, QtGui.QColor(*paint(x, y)))
+                    path = os.path.join(tmp, name)
+                    self.assertTrue(img.save(path))
+                    return path
+
+                alpha = picture(
+                    "alpha.png",
+                    lambda x, y: (255, 255, 255, 255) if x < 32
+                    else (0, 0, 0, 255))
+                glow = picture("glow.png",
+                               lambda x, y: (255, 0, 0, 255))
+                plain_scene = self._scene(
+                    color="#a04020", transparent=True)
+                plain = self._transparent(vp, plain_scene)
+                vp.selected_id = "patch"
+                selected = self._transparent(vp)
+                # Selection and gizmo state cannot move a byte of
+                # the clean capture.
+                self.assertEqual(self._diff(plain, selected), 0)
+                counts = self._alpha_counts(plain)
+                print(f"C4 transparent alpha 0/255/partial: {counts}")
+                self.assertGreater(counts[0], 100000)
+                self.assertGreater(counts[1], 15000)
+                self.assertGreater(counts[2], 100)  # MSAA edges
+                for x, y in ((0, 0), (479, 0), (0, 359), (479, 359)):
+                    self.assertEqual(self._px(plain, x, y), (0, 0, 0, 0))
+                self.assertEqual(self._px(plain)[3], 255)
+                # A single plane, not the box: a box's back face
+                # rightly shows through a hole in its front.
+                cut_scene = self._scene(
+                    color="#a04020", transparent=True,
+                    material={"maps": {"alpha": alpha},
+                              "alpha_cutoff": 0.5})
+                cut_scene["objects"][0].update({
+                    "shape": "plane",
+                    "params": {"size": [240.0, 240.0]},
+                    "rotation": [90.0, 0.0, 0.0]})
+                cut = self._transparent(vp, cut_scene, base=tmp)
+                cut_counts = self._alpha_counts(cut)
+                print(f"C4 cutout alpha 0/255/partial: {cut_counts}")
+                self.assertLess(cut_counts[1], counts[1] * 0.68)
+                self.assertGreater(cut_counts[1], counts[1] * 0.32)
+                # Emissive joins before the look, so a hot glow
+                # clips, rolls off, and desaturates by look.
+                emitted = {}
+                for look in ("standard", "aces", "agx"):
+                    emitted[look] = self._px(self._render(vp, self._scene(
+                        color="#000000", ambient=0.0, look=look,
+                        material={"maps": {"emissive": glow},
+                                  "emissive_strength": 4.0}),
+                        base=tmp))
+                print(f"C4 emissive x4: {emitted}")
+                self.assertEqual(emitted["standard"][0], 255)
+                self.assertLess(emitted["aces"][0], 255)
+                self.assertGreater(emitted["agx"][1],
+                                   emitted["aces"][1] + 60)
+            # Particles: alpha smoke and additive fire both leave
+            # real partial coverage over an empty background, with
+            # empty corners. Their authored colours are not film
+            # graded (no HDR composite); the README says so.
+            for preset in ("smoke", "fire"):
+                s = self._scene(transparent=True)
+                emitter = scene_mod.new_emitter(preset.title())
+                emitter["emitter"] = particles_mod.apply_preset(
+                    None, preset)
+                emitter["visible"] = False  # no marker box
+                s["objects"] = [emitter]
+                img = self._transparent(vp, s, frame=24)
+                counts = self._alpha_counts(img)
+                print(f"C4 {preset} alpha 0/255/partial: {counts}, "
+                      f"particles {vp._particle_count}")
+                self.assertGreater(vp._particle_count, 0, preset)
+                self.assertGreater(counts[2], 100, preset)
+                self.assertEqual(self._px(img, 0, 0), (0, 0, 0, 0))
+        finally:
+            self._close(vp)
+
+    def test_png_still_frames_opaque_and_video_rgb(self):
+        from PySide6 import QtGui, QtWidgets
+        scene = self._scene(color="#a04020")
+        scene["animation"]["end_frame"] = 1
+        window = self.MainWindow(scene=scene)
+        window.resize(900, 640); window.show(); self._pump()
+        vp = window._viewport
+        vp.set_camera_position((0.0, -700.0, 0.0), (0.0, 0.0, 0.0))
+        window._select("patch")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                opaque_path = os.path.join(tmp, "opaque.png")
+                self.assertTrue(window.render_frame_to(0, opaque_path))
+                opaque = QtGui.QImage(opaque_path).convertToFormat(
+                    QtGui.QImage.Format_RGBA8888)
+                self.assertEqual(self._alpha_counts(opaque)[0], 0)
+                window.scene["film"]["transparent_background"] = True
+                clear_path = os.path.join(tmp, "clear.png")
+                self.assertTrue(window.render_frame_to(0, clear_path))
+                clear = QtGui.QImage(clear_path).convertToFormat(
+                    QtGui.QImage.Format_RGBA8888)
+                self.assertTrue(clear.hasAlphaChannel())
+                counts = self._alpha_counts(clear)
+                print(f"C4 exported PNG alpha 0/255/partial: {counts}")
+                self.assertGreater(counts[0], 10000)
+                self.assertGreater(counts[1], 5000)
+                self.assertEqual(self._px(clear, 0, 0), (0, 0, 0, 0))
+                # The File-menu still and a frame folder take the
+                # same transparent path.
+                still_path = os.path.join(tmp, "still.png")
+                original = QtWidgets.QFileDialog.getSaveFileName
+                try:
+                    QtWidgets.QFileDialog.getSaveFileName = staticmethod(
+                        lambda *a, **k: (still_path, ""))
+                    window._render_still()
+                finally:
+                    QtWidgets.QFileDialog.getSaveFileName = original
+                still = QtGui.QImage(still_path).convertToFormat(
+                    QtGui.QImage.Format_RGBA8888)
+                self.assertEqual(self._diff(clear, still), 0)
+                folder = os.path.join(tmp, "frames"); os.mkdir(folder)
+                self.assertEqual(window._run_frame_export(folder), 2)
+                for name in ("frame_0000.png", "frame_0001.png"):
+                    frame = QtGui.QImage(os.path.join(
+                        folder, name)).convertToFormat(
+                            QtGui.QImage.Format_RGBA8888)
+                    self.assertGreater(self._alpha_counts(frame)[0], 10000)
+                # Video is RGB24: look applies, background stays.
+                aces_rgb = window._grab_frame_rgb24(0, 320, 240)
+                window.scene["film"]["look"] = "false_color"
+                false_rgb = window._grab_frame_rgb24(0, 320, 240)
+                self.assertEqual(len(aces_rgb), 320 * 240 * 3)
+                self.assertEqual(aces_rgb[:3], false_rgb[:3])
+                self.assertNotEqual(aces_rgb[:3], b"\x00\x00\x00")
+                self.assertGreater(sum(a != b for a, b in zip(
+                    aces_rgb, false_rgb)), 10000)
+                # Back to opaque ACES is the first picture exactly:
+                # transparency leaked no clear colour or blend state.
+                window.scene["film"] = scene_mod.default_film()
+                again_path = os.path.join(tmp, "again.png")
+                self.assertTrue(window.render_frame_to(0, again_path))
+                again = QtGui.QImage(again_path).convertToFormat(
+                    QtGui.QImage.Format_RGBA8888)
+                self.assertEqual(self._diff(opaque, again), 0)
+        finally:
+            window.close(); self._pump(3)
+
+    def test_gui_1366_controls_undo_typed_and_save_load(self):
+        window = self.MainWindow(scene=self._scene(color="#a04020"))
+        window.resize(1366, 768); window.show(); self._pump()
+        try:
+            self.assertTrue(window._sections["film"].isVisible())
+            self.assertEqual(
+                [window._film_look_combo.itemText(i)
+                 for i in range(window._film_look_combo.count())],
+                ["Standard", "ACES Filmic", "AgX-like",
+                 "PBR Neutral", "False Color"])
+            self.assertEqual(window._film_look_combo.currentData(), "aces")
+            before = len(window._undo_stack)
+            window._film_look_combo.setCurrentIndex(
+                window._film_look_combo.findData("agx"))
+            self.assertEqual(len(window._undo_stack), before + 1)
+            window.undo()
+            self.assertEqual(window.scene["film"]["look"], "aces")
+            self.assertEqual(window._film_look_combo.currentData(), "aces")
+            window.redo()
+            self.assertEqual(window.scene["film"]["look"], "agx")
+            # One mouse drag, many values, one undo step.
+            before = len(window._undo_stack)
+            slider = window._film_exposure_slider
+            slider.setSliderDown(True)
+            for value in (25, 80, 140, 125):
+                slider.setValue(value)
+            slider.setSliderDown(False)
+            self.assertEqual(window.scene["film"]["exposure_stops"], 1.25)
+            self.assertEqual(len(window._undo_stack), before + 1)
+            # Typed stops past both slider ends, exact.
+            for text, stops, at in (("12.5", 12.5, 300),
+                                    ("-20.25", -20.25, -300)):
+                before = len(window._undo_stack)
+                window._film_exposure_edit.setText(text)
+                window._film_exposure_edit.editingFinished.emit()
+                self.assertEqual(
+                    window.scene["film"]["exposure_stops"], stops)
+                self.assertEqual(slider.value(), at)
+                self.assertEqual(len(window._undo_stack), before + 1)
+            before = len(window._undo_stack)
+            window._film_exposure_edit.setText("bright")
+            window._film_exposure_edit.editingFinished.emit()
+            self.assertEqual(window.scene["film"]["exposure_stops"],
+                             -20.25)
+            self.assertEqual(len(window._undo_stack), before)
+            window._film_transparent_check.click()
+            self.assertTrue(
+                window.scene["film"]["transparent_background"])
+            self.assertEqual(len(window._undo_stack), before + 1)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "film.json")
+                scene_mod.save_scene(window.scene, path)
+                window.scene = scene_mod.load_scene(path)
+                window._apply_scene_to_ui()
+            self.assertEqual(window.scene["film"], {
+                "look": "agx", "exposure_stops": -20.25,
+                "transparent_background": True})
+            self.assertEqual(window._film_look_combo.currentData(), "agx")
+            self.assertEqual(window._film_exposure_edit.text(), "-20.25")
+            self.assertTrue(window._film_transparent_check.isChecked())
+            self.assertLessEqual(window.width(), 1366)
+            self.assertLessEqual(window.height(), 768)
+            self.assertLessEqual(window.minimumSizeHint().width(), 900)
+        finally:
+            window.close(); self._pump(3)
 
 if __name__ == "__main__":
     unittest.main()

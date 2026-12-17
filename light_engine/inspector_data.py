@@ -49,6 +49,18 @@ FIELD_HELP = {
     "cast_shadow": "Lets this object throw a shadow onto other things.",
     "receive_shadow": "Lets shadows from other objects fall on this one.",
     "emitter": "This object sprays particles.",
+    "film_look": "How bright colours roll off. Standard clips, "
+                 "ACES Filmic is the usual picture, AgX-like is "
+                 "softer, PBR Neutral keeps ordinary colours exact, "
+                 "and False Color is a light meter.",
+    "film_exposure": "Brightness in stops. 1 is twice the light, "
+                     "-1 is half. Drag from -3 to 3, or type any "
+                     "number in the box.",
+    "film_transparent": "PNG stills and frame folders get a clear "
+                        "background with no grid or editor marks. "
+                        "The editor keeps its background, and video "
+                        "keeps it too because video has no clear "
+                        "background here.",
     # Per-material knobs (PO2): one line per knob in PARAM_UI
     # below. Same rules as the rest: plain words, ends with a
     # period, no em-dash, no bare "&".

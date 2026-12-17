@@ -277,8 +277,7 @@ given, the example tabletop scene opens.
   every light still lights the scene. Honest limits: area-lite is
   a closest-point approximation, not rectangle LTC; diffuse uses
   the source centre, a centre behind a surface does not wrap light
-  around it, and there is no shadow map per light or exposure
-  control in this step. The
+  around it, and there is no shadow map per light. The
   shadow is still the existing single shadow map, so a spot does not
   get a cone-shaped shadow map of its own. Lights do not export to
   .obj or .glb: those exports carry geometry, and every skipped
@@ -302,6 +301,30 @@ given, the example tabletop scene opens.
   the depth pass reads positions only, so cutouts still cast their
   full silhouette. Bias 1 is the normal setting; higher can remove
   stripes but may lift contact, lower keeps contact tighter.
+- Look and export (C4), at the top of the inspector until Render
+  gets its own workspace: Standard, ACES Filmic, AgX-like, PBR
+  Neutral, or False Color, saved with the scene. Standard clips
+  bright colour flat; ACES Filmic is the picture older scenes
+  already had; AgX-like is softer and takes hot colours toward
+  white; PBR Neutral leaves ordinary colour exact below its knee
+  and only shoulders the brightest values; False Color is a light
+  meter in stops around middle grey. These are analytic shader
+  looks, with no LUT file. Exposure is in stops before the look:
+  1 doubles the light and -1 halves it. The slider drags from -3
+  to 3, and the box beside it takes any finite typed number, so
+  the slider travel is not a limit. Look and exposure apply to the
+  shaded viewport, PNG stills and frames, and video. Modelling
+  modes keep their own flat picture. Transparent PNG background
+  makes stills and frame folders scene-only RGBA pictures with a
+  real clear background: no grid, selection, gizmo, light icon, or
+  pack overlay, alpha cutout holes stay holes, and particles keep
+  partial coverage. The editor keeps its background so picking
+  never changes, and video keeps it too because the video pipe
+  carries RGB with no alpha. Honest limits: particles keep their
+  authored display colours and are not film graded, because there
+  is no HDR framebuffer or post pass yet; stacked additive glow
+  saturates in straight-alpha PNGs; and the looks work over
+  Reblend's existing colour, not a full colour-management pipeline.
 - Timeline: Play / Pause, scrub the slider, Add key / Delete key store
   the selected object's transform at the current frame.
 - File menu: New, Open, Save, Import mesh (.obj / .glb), Export mesh,
@@ -345,7 +368,9 @@ given, the example tabletop scene opens.
 
 Scenes are JSON files: objects (shape, size, position, rotation, scale,
 material), cameras (name, position, look at), ambient light, and
-animation (frames per second, end frame, keyframes). Real lights (C3)
+animation (frames per second, end frame, keyframes). Top-level
+`film` holds the C4 look, exposure stops, and transparent PNG
+background flag; old scenes take ACES at 0 stops, opaque. Real lights (C3)
 are objects of kind `light`, with the ordinary name, position, rotation,
 scale, and visibility plus a `light` entry: type (sun / point / spot / disc / sphere),
 colour, intensity, falloff, radius, spot angle, spot blend, and the

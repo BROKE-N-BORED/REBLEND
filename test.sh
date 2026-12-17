@@ -53,7 +53,8 @@ run "A2 headless" \
   test_light_engine.ShadowFilterTests \
   test_light_engine.ShadowBiasTests \
   test_light_engine.ShadowPickerTests \
-  test_light_engine.AreaLightTests
+  test_light_engine.AreaLightTests \
+  test_light_engine.FilmLookTests
 run "B2 headless" \
   test_light_engine.ObjImportTests test_light_engine.GlbImportTests \
   test_light_engine.ObjExportTests test_light_engine.GlbExportTests \
@@ -225,6 +226,12 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
   run "C43b QtAreaLight remaining 2" \
     test_light_engine.QtAreaLightTests.test_c5_picker_cache_and_unshadowed_area \
     test_light_engine.QtAreaLightTests.test_gui_1366_icons_gizmo_animation_undo
+  run "C44a QtFilmLook first 2" \
+    test_light_engine.QtFilmLookTests.test_looks_exposure_false_color_and_cost \
+    test_light_engine.QtFilmLookTests.test_transparent_cutout_emissive_and_particles
+  run "C44b QtFilmLook remaining 2" \
+    test_light_engine.QtFilmLookTests.test_png_still_frames_opaque_and_video_rgb \
+    test_light_engine.QtFilmLookTests.test_gui_1366_controls_undo_typed_and_save_load
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

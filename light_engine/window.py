@@ -34,10 +34,11 @@ from .inspector_data import (FIELD_HELP, LIGHT_HELP,
 from .inspector_data import layout_rows_for, param_knobs_for
 from .inspector_data import wear_rows_for
 from .scene import (AREA_LIGHT_TYPES, EMITTER_COLLIDE,
-                    EMITTER_PRESETS, EMITTER_SHAPES,
+                    EMITTER_PRESETS, EMITTER_SHAPES, FILM_LOOKS,
                     MATERIAL_PRESETS, default_light_params,
                     default_smooth_shading,
-                    find_object, geometry_objects, light_objects,
+                    film_settings, find_object, geometry_objects,
+                    light_objects,
                     load_scene,
                     material_preset_for, new_emitter, new_light,
                     new_object, new_scene, resolve_material_style,
@@ -2006,6 +2007,7 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addWidget(QtWidgets.QLabel("Inspector"))
         self._sections = {}
         self._section_conditions = {}
+        self._build_film_section(layout)
         self._build_object_section(layout)
         self._build_transform_section(layout)
         self._build_light_section(layout)
@@ -2015,6 +2017,148 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addStretch(1)
         scroll.setWidget(inner)
         return scroll
+
+    def _build_film_section(self, layout):
+        # C4, until R4 gives Render its own workspace: the scene
+        # picture controls sit at the top of the inspector, where
+        # they are reachable with nothing selected and never hide
+        # behind an object type. Collapsing the section gives the
+        # room back to Object and Transform.
+        section = CollapsibleSection("Look and export")
+        self._sections["film"] = section
+        layout.addWidget(section)
+        body = section.body_layout
+        body.addWidget(QtWidgets.QLabel("Look"))
+        self._film_look_combo = QtWidgets.QComboBox()
+        for key, label in FILM_LOOKS:
+            self._film_look_combo.addItem(label, key)
+        self._film_look_combo.setToolTip(FIELD_HELP["film_look"])
+        self._film_look_combo.currentIndexChanged.connect(
+            self._on_film_look_changed)
+        body.addWidget(self._film_look_combo)
+        body.addWidget(self._help("film_look"))
+        body.addWidget(QtWidgets.QLabel("Exposure"))
+        row = QtWidgets.QHBoxLayout()
+        # Hundredths of a stop. -3..+3 is only the drag travel:
+        # the text box beside it is the real entry and takes any
+        # finite number, so Qt spin-box ends never become a
+        # Reblend cap. A typed value past the travel leaves the
+        # slider at that end and keeps the typed stops exactly.
+        self._film_exposure_slider = QtWidgets.QSlider(
+            QtCore.Qt.Horizontal)
+        self._film_exposure_slider.setRange(-300, 300)
+        self._film_exposure_slider.setSingleStep(5)
+        self._film_exposure_slider.setPageStep(50)
+        self._film_exposure_slider.setToolTip(
+            FIELD_HELP["film_exposure"])
+        self._film_exposure_slider.valueChanged.connect(
+            self._on_film_exposure_slider)
+        self._film_exposure_slider.sliderReleased.connect(
+            self._commit_live_edit)
+        row.addWidget(self._film_exposure_slider, 1)
+        self._film_exposure_edit = QtWidgets.QLineEdit("0.0")
+        self._film_exposure_edit.setMaximumWidth(76)
+        self._film_exposure_edit.setAlignment(QtCore.Qt.AlignRight)
+        self._film_exposure_edit.setToolTip(
+            FIELD_HELP["film_exposure"])
+        self._film_exposure_edit.editingFinished.connect(
+            self._on_film_exposure_typed)
+        row.addWidget(self._film_exposure_edit)
+        row.addWidget(QtWidgets.QLabel("stops"))
+        body.addLayout(row)
+        body.addWidget(self._help("film_exposure"))
+        self._film_transparent_check = QtWidgets.QCheckBox(
+            "Transparent PNG background")
+        self._film_transparent_check.setToolTip(
+            FIELD_HELP["film_transparent"])
+        self._film_transparent_check.toggled.connect(
+            self._on_film_transparent_changed)
+        body.addWidget(self._film_transparent_check)
+        body.addWidget(self._help("film_transparent"))
+
+    def _stored_film(self):
+        """The film dict an edit writes into, whole. Call only
+        after undo is armed or pushed."""
+        self.scene["film"] = film_settings(self.scene)
+        return self.scene["film"]
+
+    def _refresh_film_controls(self):
+        film = film_settings(self.scene)
+        self._refreshing = True
+        try:
+            index = self._film_look_combo.findData(film["look"])
+            if index >= 0:
+                self._film_look_combo.setCurrentIndex(index)
+            self._film_exposure_slider.setValue(max(
+                -300, min(300, round(film["exposure_stops"] * 100))))
+            self._film_exposure_edit.setText(
+                repr(film["exposure_stops"]))
+            self._film_transparent_check.setChecked(
+                film["transparent_background"])
+        finally:
+            self._refreshing = False
+
+    def _on_film_look_changed(self, index):
+        if self._refreshing:
+            return False
+        key = self._film_look_combo.itemData(index)
+        if key not in dict(FILM_LOOKS) \
+                or film_settings(self.scene)["look"] == key:
+            return False
+        self._push_undo()
+        self._stored_film()["look"] = key
+        self._viewport.update()
+        self.statusBar().showMessage(
+            f"{self._film_look_combo.currentText()} look")
+        return True
+
+    def _on_film_exposure_slider(self, value):
+        if self._refreshing:
+            return False
+        stops = value / 100.0
+        if film_settings(self.scene)["exposure_stops"] == stops:
+            return False
+        self._arm_live_edit()
+        self._stored_film()["exposure_stops"] = stops
+        self._film_exposure_edit.setText(repr(stops))
+        self._viewport.update()
+        if not self._film_exposure_slider.isSliderDown():
+            # A keyboard step is a finished change of its own; a
+            # mouse drag commits once, on release.
+            self._commit_live_edit()
+        return True
+
+    def _on_film_exposure_typed(self):
+        if self._refreshing:
+            return False
+        try:
+            stops = float(self._film_exposure_edit.text().strip())
+        except (TypeError, ValueError, OverflowError):
+            stops = None
+        if stops is None or not math.isfinite(stops):
+            self._refresh_film_controls()
+            self.statusBar().showMessage(
+                "Exposure needs a number of stops, like 1 or -2.5")
+            return False
+        if film_settings(self.scene)["exposure_stops"] == stops:
+            self._refresh_film_controls()
+            return False
+        self._push_undo()
+        self._stored_film()["exposure_stops"] = stops
+        self._refresh_film_controls()
+        self._viewport.update()
+        return True
+
+    def _on_film_transparent_changed(self, checked):
+        if self._refreshing or film_settings(
+                self.scene)["transparent_background"] == bool(checked):
+            return False
+        self._push_undo()
+        self._stored_film()["transparent_background"] = bool(checked)
+        self.statusBar().showMessage(
+            "Transparent PNG background on" if checked
+            else "Transparent PNG background off")
+        return True
 
     def _build_object_section(self, layout):
         section = CollapsibleSection("Object")
@@ -2350,6 +2494,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._refresh_outliner()
         self._refresh_cameras()
         self._refresh_inspector()
+        self._refresh_film_controls()
         self._refresh_counts()
         self._frame_slider.setRange(0, self.scene["animation"]["end_frame"])
         self._frame_slider.setValue(self._frame)
@@ -5988,6 +6133,24 @@ class MainWindow(QtWidgets.QMainWindow):
                              "Export scene as .glb", kind="glb")
 
     # -- render / export --------------------------------------------------------
+    def _grab_png_image(self):
+        """One full-quality PNG picture, opaque or transparent.
+
+        Opaque is the widget grab Reblend always made, editor
+        furniture and all. Transparent (C4) first paints that
+        same full-quality frame, so the context, buffers, and
+        shadow cache are warm, then paints the scene alone into
+        the viewport's RGBA framebuffer. Video never comes here:
+        its RGB24 pipe has no alpha to carry.
+        """
+        with self._viewport.full_quality():
+            self._viewport.update()
+            QtWidgets.QApplication.processEvents()
+            QtCore.QCoreApplication.sendPostedEvents()
+            if film_settings(self.scene)["transparent_background"]:
+                return self._viewport.grab_transparent_framebuffer()
+            return self._viewport.grabFramebuffer()
+
     def _render_still(self):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self, "Render still", "", "PNG files (*.png)")
@@ -5997,15 +6160,18 @@ class MainWindow(QtWidgets.QMainWindow):
             path += ".png"
         # A render is full Shaded quality (SHD), whatever mode the
         # viewport is modelling in and whatever level the tuner
-        # sits at. The gizmo and selection box stay, as they always
-        # have in the still — only the shading is forced.
-        with self._viewport.full_quality():
-            self._viewport.update()
-            QtWidgets.QApplication.processEvents()
-            QtCore.QCoreApplication.sendPostedEvents()
-            image = self._viewport.grabFramebuffer()
-        if image.save(path):
+        # sits at. An opaque still keeps the gizmo and selection
+        # box, as it always has; a transparent one is the scene
+        # alone, because editor marks in a clear background would
+        # make the alpha useless.
+        image = self._grab_png_image()
+        if not image.isNull() and image.save(path):
             self.statusBar().showMessage(f"Rendered {os.path.basename(path)}")
+        elif image.isNull():
+            QtWidgets.QMessageBox.warning(
+                self, "Render failed",
+                "This graphics card could not make a transparent "
+                "picture, so nothing was saved.")
         else:
             QtWidgets.QMessageBox.warning(self, "Render failed",
                                           f"Could not write {path}")
@@ -6018,18 +6184,17 @@ class MainWindow(QtWidgets.QMainWindow):
         save fails. (Render still, the File-menu still, keeps the
         gizmo, the same way it already includes the selection box;
         only the frame-export path suppresses it. Both render full
-        Shaded quality whatever the viewport mode is, SHD.)"""
+        Shaded quality whatever the viewport mode is, SHD. With
+        C4 transparency on, this PNG is the scene alone with real
+        alpha instead.)"""
         self.set_frame(frame)
         self._viewport.set_gizmo_suppressed(True)
         try:
             # Exports render at full quality (UI11), whatever level
             # the tuner sits at — a render is not interactive load.
             with self._viewport.full_quality():
-                self._viewport.update()
-                QtWidgets.QApplication.processEvents()
-                QtCore.QCoreApplication.sendPostedEvents()
-                image = self._viewport.grabFramebuffer()
-                return image.save(path)
+                image = self._grab_png_image()
+                return not image.isNull() and image.save(path)
         finally:
             self._viewport.set_gizmo_suppressed(False)
 
@@ -6128,7 +6293,10 @@ class MainWindow(QtWidgets.QMainWindow):
         bytes at (width, height). Same suppression as
         render_frame_to: the gizmo never appears in an export.
         QImage rows can carry padding (bytesPerLine wider than
-        width*3), so the rows are packed explicitly."""
+        width*3), so the rows are packed explicitly. The scene
+        look and exposure apply; transparent background does not,
+        because this RGB24 pipe carries no alpha and the GUI says
+        video keeps its background."""
         self.set_frame(frame)
         self._viewport.set_gizmo_suppressed(True)
         try:

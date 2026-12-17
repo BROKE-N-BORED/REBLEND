@@ -74,6 +74,12 @@ Scene JSON (format v2, T6):
                "key"/"fill"/"rim" entries migrate at load into point
                light objects with falloff 0, in key/fill/rim shading
                order, so an old scene shades exactly as before),
+    "film": { "look": "aces", "exposure_stops": 0.0,
+              "transparent_background": false }
+              (C4 — the shaded picture's analytic look and
+              exposure, plus transparent PNG backgrounds;
+              missing in old scenes, and the defaults are the
+              exact ACES picture those scenes always had),
     "world": { "gravity": [0, 0, -981], "wind": [0, 0, 0],
                "wind_gust": { "amplitude": 0.0, "frequency": 0.0 } }
                (T16 — scene gravity + wind for particles/physics;
@@ -194,6 +200,72 @@ def _hex_color(value, default):
             pass
     return default
 
+
+# Film looks (C4). The order is the shader's uLook order in
+# shaders.py: Standard, ACES, AgX-like, PBR Neutral, False Color.
+# ACES at 0 stops is the old renderer's exact default, so an old
+# scene needs no migration guess and changes no pixel.
+FILM_LOOKS = (
+    ("standard", "Standard"),
+    ("aces", "ACES Filmic"),
+    ("agx", "AgX-like"),
+    ("pbr_neutral", "PBR Neutral"),
+    ("false_color", "False Color"),
+)
+FILM_LOOK_KEYS = tuple(key for key, _label in FILM_LOOKS)
+
+
+def default_film(overrides=None):
+    """The top-level "film" section (C4), normalized whole.
+
+    ``look`` is one of FILM_LOOK_KEYS; ``exposure_stops`` is any
+    finite number of stops, with no Reblend floor or ceiling (the
+    GUI slider's -3..+3 travel is only a handy drag range, and a
+    typed value past it is stored exactly); and
+    ``transparent_background`` is a real bool. A missing section,
+    an unknown look, a bool or non-finite exposure, or a mistyped
+    flag takes the old ACES, 0 stops, opaque default field by
+    field, so a hand-edited file can lose one bad field without
+    losing the good ones beside it.
+    """
+    film = {"look": "aces", "exposure_stops": 0.0,
+            "transparent_background": False}
+    if not isinstance(overrides, dict):
+        return film
+    if overrides.get("look") in FILM_LOOK_KEYS:
+        film["look"] = overrides["look"]
+    film["exposure_stops"] = _finite_number(
+        overrides.get("exposure_stops"), 0.0)
+    if isinstance(overrides.get("transparent_background"), bool):
+        film["transparent_background"] = \
+            overrides["transparent_background"]
+    return film
+
+
+def film_settings(scene):
+    """One scene's film settings as a normalized copy. Reading a
+    hand-built or old scene never writes into it."""
+    return default_film(
+        scene.get("film") if isinstance(scene, dict) else None)
+
+
+
+def exposure_multiplier(stops):
+    """2**stops for the shader, finite for every stored value.
+
+    The scene stores any finite number of stops. Past about 40
+    stops either way the picture is already white or black for
+    any colour this renderer can shade, so the multiplier stops
+    growing there instead of handing GLSL an infinity; the stored
+    number itself is never changed.
+    """
+    try:
+        stops = float(stops)
+    except (TypeError, ValueError, OverflowError):
+        return 1.0
+    if not math.isfinite(stops):
+        return 1.0
+    return 2.0 ** max(-40.0, min(40.0, stops))
 
 def default_world(overrides=None):
     """The top-level "world" section: scene gravity + wind (T16).
@@ -968,6 +1040,7 @@ def new_scene(name="Untitled"):
         "cameras": [],
         "lights": [ambient],
         "shadow_light_id": objects[0]["id"] if objects else None,
+        "film": default_film(),
         "world": default_world(),
         "animation": {"fps": 24, "end_frame": 48, "keys": {}},
     }
@@ -1073,6 +1146,9 @@ def normalize_scene(raw):
     scene["version"] = 2
     scene["objects"] = [normalize_object(o) for o in raw.get("objects", [])
                         if isinstance(o, dict)]
+    # film is additive (C4): old scenes take ACES at 0 stops,
+    # opaque, which is the picture they always rendered.
+    scene["film"] = default_film(raw.get("film"))
     # world is a v2 section (T16): scene gravity + wind. Old scenes
     # without it load with the defaults.
     scene["world"] = default_world(raw.get("world"))

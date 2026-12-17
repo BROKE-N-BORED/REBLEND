@@ -109,6 +109,18 @@ or full_quality() is making a clean render. light_cost_info() gives
 the window the visible count, the last measured shaded frame, and a
 warning only when that measured frame was actually heavy.
 
+Film (C4): the scene's look and exposure stops feed two uniforms
+in the shaded material shader, so the viewport, stills, frame PNGs,
+and video all take the same analytic operator with no recompile.
+Particles keep their authored display colours: there is no HDR
+framebuffer or post pass to grade a finished composite honestly,
+and grading each sprite would change every old particle scene.
+A transparent PNG is different work, not a clear-colour trick on
+the widget: grab_transparent_framebuffer() paints the shaded scene
+alone into its own RGBA framebuffer, with no grid or editor overlay,
+then returns straight alpha. The interactive viewport and opaque
+exports keep the widget framebuffer they always had.
+
 Units are cm, z-up.
 """
 from __future__ import annotations
@@ -123,6 +135,7 @@ from collections import deque
 
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtOpenGL import (QOpenGLBuffer, QOpenGLFramebufferObject,
+                              QOpenGLFramebufferObjectFormat,
                               QOpenGLFunctions_3_3_Core, QOpenGLShader,
                               QOpenGLShaderProgram, QOpenGLTexture,
                               QOpenGLVertexArrayObject)
@@ -197,6 +210,7 @@ GL_FRAMEBUFFER_COMPLETE = 0x8CD5
 GL_NONE = 0x0
 GL_POLYGON_OFFSET_FILL = 0x8037
 GL_MAX_TEXTURE_SIZE = 0x0D33
+GL_RGBA8 = 0x8058
 # Anisotropic filtering (TX2): the extension's own ceiling query.
 # Only asked when the context names the extension, so a card without
 # it is never handed an enum it does not know.
@@ -742,9 +756,10 @@ class Viewport(QOpenGLWidget):
         self._gizmo_suppressed = False
         self._gizmo_hover = None
         self._gizmo_drag = None
-        # Exposure for the ACES tone mapping (T4). Fixed at 1.0 for
-        # now — an exposure control is a later item, not T4.
-        self._exposure = 1.0
+        # C4 transparent PNG capture: the RGBA framebuffer one
+        # paint is drawing into, else None. Its presence is also
+        # the clean-scene switch (no grid or editor overlay).
+        self._transparent_capture_fbo = None
         # Orbit camera: target + distance + azimuth/elevation (degrees).
         self.target = (0.0, 0.0, 0.0)
         self.distance = 400.0
@@ -2567,9 +2582,20 @@ class Viewport(QOpenGLWidget):
         # the scaled image onto the widget, so the paint stays full
         # size instead of showing a stale frame).
         fbo = None
-        if scale < 1.0 and self._ensure_blit_program() is not None:
+        capture = self._transparent_capture_fbo
+        if capture is None and scale < 1.0 \
+                and self._ensure_blit_program() is not None:
             fbo = self._ensure_scale_fbo(scale)
-        if fbo is not None:
+        if capture is not None:
+            # C4: a transparent PNG has its own RGBA target at the
+            # viewport's full size. The caller holds full_quality(),
+            # so this is Shaded level 0 whatever the editor shows.
+            self._target_fbo = capture.handle()
+            self._target_size = (max(1, self.width()),
+                                 max(1, self.height()))
+            gl.glBindFramebuffer(GL_FRAMEBUFFER, capture.handle())
+            gl.glViewport(0, 0, *self._target_size)
+        elif fbo is not None:
             self._target_fbo = fbo.handle()
             self._target_size = self._scale_fbo_size
             gl.glBindFramebuffer(GL_FRAMEBUFFER, fbo.handle())
@@ -2594,9 +2620,18 @@ class Viewport(QOpenGLWidget):
                 self._render_shadow_map_if_dirty(gl, light_space)
             else:
                 self._shadow_cache_key = None
+        # Clear colour is frame state too: transparent black for a
+        # C4 capture, the editor background for every other paint,
+        # re-asserted here so a capture can never leak into the
+        # next interactive frame.
+        if capture is not None:
+            gl.glClearColor(0.0, 0.0, 0.0, 0.0)
+        else:
+            gl.glClearColor(0.09, 0.09, 0.10, 1.0)
         gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
         proj, view = self._matrices()
-        self._draw_grid(gl, proj, view)
+        if capture is None:
+            self._draw_grid(gl, proj, view)
         if self._scene:
             self._draw_objects(gl, proj, view, light_space)
             # Particles (T17) draw after the opaque objects and
@@ -2604,6 +2639,11 @@ class Viewport(QOpenGLWidget):
             # scene content, so they need the depth buffer filled and
             # must not write to it themselves.
             self._draw_particles(gl, proj, view)
+            if capture is not None:
+                # Scene content only: no light icon, selection,
+                # edit overlay, gizmo, or pack overlay can leave
+                # editor pixels in a transparent background.
+                return
             # Light icons (C3) over the scene, under the selected
             # object's gizmo; the method itself refuses suppressed
             # and full-quality clean renders.
@@ -2623,6 +2663,79 @@ class Viewport(QOpenGLWidget):
                 callback(gl, proj, view)
         if fbo is not None:
             self._blit_to_widget(gl, fbo)
+
+    def grab_transparent_framebuffer(self):
+        """The shaded scene alone as a straight-alpha QImage (C4).
+
+        The widget's own framebuffer is not promised an alpha
+        channel, and asking for one could move every opaque pixel
+        path, so a transparent PNG paints into a fresh RGBA8
+        framebuffer with depth and the viewport's four samples.
+        The caller holds full_quality(): Shaded, level 0, the real
+        shadow map and textures. _paint_scene skips the grid and
+        every editor overlay while this target is set. Alpha
+        cutouts discard before colour or depth is written, so a
+        hole is a real hole; particle blending and multisample
+        edges arrive premultiplied and are unpremultiplied here.
+        A framebuffer the card refuses is a null image, which the
+        window reports in plain words instead of saving an opaque
+        picture under a transparent name.
+        """
+        gl = self._gl
+        if gl is None or (self._shader_error is not None
+                          and self._light_shader_error_count is None):
+            return QtGui.QImage()
+        self.makeCurrent()
+        fbo = None
+        try:
+            fmt = QOpenGLFramebufferObjectFormat()
+            fmt.setAttachment(
+                QOpenGLFramebufferObject.CombinedDepthStencil)
+            fmt.setInternalTextureFormat(GL_RGBA8)
+            fmt.setSamples(4)
+            fbo = QOpenGLFramebufferObject(
+                QtCore.QSize(max(1, self.width()),
+                             max(1, self.height())), fmt)
+            if not fbo.isValid():
+                return QtGui.QImage()
+            self._transparent_capture_fbo = fbo
+            try:
+                self._paint_scene(gl)
+            finally:
+                self._transparent_capture_fbo = None
+                gl.glBindFramebuffer(
+                    GL_FRAMEBUFFER, self.defaultFramebufferObject())
+                gl.glViewport(0, 0, max(1, self.width()),
+                              max(1, self.height()))
+                gl.glClearColor(0.09, 0.09, 0.10, 1.0)
+            image = fbo.toImage()
+        finally:
+            self.doneCurrent()
+        if image.isNull():
+            return image
+        if image.format() in (
+                QtGui.QImage.Format_ARGB32_Premultiplied,
+                QtGui.QImage.Format_RGBA8888_Premultiplied):
+            return image.convertToFormat(QtGui.QImage.Format_RGBA8888)
+        image = image.convertToFormat(QtGui.QImage.Format_RGBA8888)
+        # Qt labelled the readback straight, but the framebuffer
+        # composite is premultiplied (see above). Only partial
+        # pixels need work; empty pixels stay exactly 0,0,0,0 and
+        # opaque scene pixels keep every byte.
+        bits = image.bits()
+        stride = image.bytesPerLine()
+        for y in range(image.height()):
+            row = y * stride
+            for x in range(image.width()):
+                i = row + x * 4
+                alpha = bits[i + 3]
+                if 0 < alpha < 255:
+                    bits[i] = min(255, round(bits[i] * 255 / alpha))
+                    bits[i + 1] = min(
+                        255, round(bits[i + 1] * 255 / alpha))
+                    bits[i + 2] = min(
+                        255, round(bits[i + 2] * 255 / alpha))
+        return image
 
     def add_overlay_callback(self, callback):
         """PKL: register a pack overlay draw callback."""
@@ -3550,7 +3663,15 @@ class Viewport(QOpenGLWidget):
         prog.setUniformValue("uProj", proj)
         prog.setUniformValue("uView", view)
         _set_scalar(gl, prog, "uTex", 0)
-        _set_scalar(gl, prog, "uExposure", self._exposure)
+        # Film (C4), read from the scene every shaded pass: the
+        # look is a uniform branch and exposure is 2**stops before
+        # it, so a change needs no recompile and dirties no shadow
+        # map (the depth pass reads positions only).
+        film = scene_mod.film_settings(self._scene)
+        _set_scalar(gl, prog, "uExposure",
+                    scene_mod.exposure_multiplier(film["exposure_stops"]))
+        _set_scalar(gl, prog, "uLook",
+                    scene_mod.FILM_LOOK_KEYS.index(film["look"]))
         # Image maps (TX): each sampler on its own unit, set once for
         # the pass; the per-object flags decide what actually samples.
         # Warnings collect across the draw and land in map_warnings()
@@ -3745,11 +3866,29 @@ class Viewport(QOpenGLWidget):
         gl.glDepthMask(False)
         gl.glEnable(GL_BLEND)
         vao.bind()
+        transparent = self._transparent_capture_fbo is not None
         if data["alpha_count"] > 0:
-            gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            if transparent:
+                # Premultiplied colour with real coverage in alpha;
+                # the capture unpremultiplies once at the end. The
+                # ordinary blend would square a sprite's alpha
+                # against an empty background.
+                gl.glBlendFuncSeparate(
+                    GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                    GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
+            else:
+                gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
             gl.glDrawArrays(GL_POINTS, 0, data["alpha_count"])
         if data["additive_count"] > 0:
-            gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE)
+            if transparent:
+                # Glow adds colour and coverage. Straight alpha
+                # cannot carry light brighter than its coverage,
+                # so stacked additive sprites saturate in the PNG
+                # instead of compositing like an HDR frame.
+                gl.glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE,
+                                       GL_ONE, GL_ONE)
+            else:
+                gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE)
             gl.glDrawArrays(GL_POINTS, data["alpha_count"],
                             data["additive_count"])
         vao.release()

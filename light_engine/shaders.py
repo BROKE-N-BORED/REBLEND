@@ -8,7 +8,7 @@ Five programs, all GLSL 330:
   fragment source is generated for the exact visible-light count,
   so Reblend imposes no light cap and never drops one silently),
   roughness/metalness response, procedural texture sampling,
-  fitted ACES tone mapping (T4), one shadow map from the
+  analytic film looks and exposure (T4/C4), one shadow map from the
   designated shadow light (T5; SH2 filtering, SH3 slope-scaled
   and normal-offset bias), and the seven image PBR maps
   (TX — base colour, normal, roughness, metalness, AO, alpha cutout,
@@ -110,6 +110,7 @@ uniform vec3 uAmbient;
 __LIGHT_UNIFORMS__
 uniform vec3 uViewPos;
 uniform float uExposure;
+uniform int uLook;
 __SHADOW_SAMPLER__
 uniform mat4 uLightSpace;
 uniform int uUseShadow;
@@ -202,6 +203,101 @@ vec3 aces(vec3 x) {
     const float d = 0.59;
     const float e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+// Film looks (C4), all analytic and all fed the same exposed
+// scene colour. No LUT or image asset is loaded. The renderer
+// has never had a full linear-to-display pipeline (see the image
+// map note below), so these are honest look operators over the
+// colour Reblend already shades, not a claim of another app's
+// whole colour management. ACES above is untouched: at exposure
+// 1.0 the default branch is the old expression and old pixels.
+//
+// AgX-like: an inset matrix pulls the primaries in, a log2
+// encoding holds about 16.5 stops, one sigmoid polynomial makes
+// the film shoulder, and the outset matrix restores ordinary
+// colour. A hot saturated colour therefore travels toward white
+// instead of keeping one clipped channel and two dark ones.
+vec3 agxLike(vec3 x) {
+    x = max(x, vec3(0.0));
+    x = vec3(
+        dot(x, vec3(0.842479, 0.078434, 0.079224)),
+        dot(x, vec3(0.042328, 0.878469, 0.079166)),
+        dot(x, vec3(0.042376, 0.078434, 0.879143)));
+    x = clamp((log2(max(x, vec3(1e-10))) + 12.47393) / 16.499999,
+              0.0, 1.0);
+    vec3 x2 = x * x;
+    vec3 x4 = x2 * x2;
+    x = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4
+      - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+    x = vec3(
+        dot(x, vec3(1.196879, -0.098021, -0.099030)),
+        dot(x, vec3(-0.052897, 1.151903, -0.098961)),
+        dot(x, vec3(-0.052972, -0.098043, 1.151074)));
+    return clamp(x, 0.0, 1.0);
+}
+
+// PBR Neutral: colour at or below the 0.8 knee is returned
+// exactly, hue and saturation included. Past it only the peak
+// takes a smooth shoulder whose slope is still 1 at the knee;
+// every channel scales with that peak, then the brightest colour
+// eases toward white in proportion to what the shoulder removed.
+vec3 pbrNeutral(vec3 x) {
+    x = max(x, vec3(0.0));
+    float peak = max(x.r, max(x.g, x.b));
+    if (peak <= 0.8) {
+        return x;
+    }
+    float shoulder = 1.0 - 0.04 / (peak - 0.6);
+    x *= shoulder / peak;
+    float towardWhite = 1.0
+        - 1.0 / (0.15 * (peak - shoulder) + 1.0);
+    return clamp(mix(x, vec3(shoulder), towardWhite), 0.0, 1.0);
+}
+
+// False Color is a light meter, not a look: luminance in stops
+// around 0.18 middle grey. Black is no light, purple and blue
+// are deep shadow, cyan is dark, green is the middle, yellow and
+// orange are bright, red and magenta are near clipping, and
+// white is five stops or more over middle grey.
+vec3 falseColor(vec3 x) {
+    float luminance = dot(max(x, vec3(0.0)),
+                          vec3(0.2126, 0.7152, 0.0722));
+    if (luminance <= 0.0) {
+        return vec3(0.0);
+    }
+    float stops = log2(luminance / 0.18);
+    if (stops < -5.0) { return vec3(0.25, 0.0, 0.5); }
+    if (stops < -3.0) { return vec3(0.0, 0.0, 1.0); }
+    if (stops < -1.0) { return vec3(0.0, 1.0, 1.0); }
+    if (stops < 1.0) { return vec3(0.0, 0.8, 0.0); }
+    if (stops < 2.0) { return vec3(1.0, 1.0, 0.0); }
+    if (stops < 3.0) { return vec3(1.0, 0.5, 0.0); }
+    if (stops < 4.0) { return vec3(1.0, 0.0, 0.0); }
+    if (stops < 5.0) { return vec3(1.0, 0.0, 1.0); }
+    return vec3(1.0);
+}
+
+// scene.py's FILM_LOOKS order. A uniform branch, so changing the
+// look recompiles nothing and rebuilds no buffer or shadow map.
+vec3 applyLook(vec3 x) {
+    // Stored stops have no Reblend ends. This only keeps a wild
+    // typed exposure inside finite shader arithmetic, far past
+    // where every look has already reached white.
+    x = clamp(x, 0.0, 1000000.0);
+    if (uLook == 0) {
+        return clamp(x, 0.0, 1.0);
+    }
+    if (uLook == 2) {
+        return agxLike(x);
+    }
+    if (uLook == 3) {
+        return pbrNeutral(x);
+    }
+    if (uLook == 4) {
+        return falseColor(x);
+    }
+    return aces(x);
 }
 
 __SHADOW_FACTOR__
@@ -731,11 +827,11 @@ __LIGHT_LOOP__
     color += env;
     if (uHasEmissiveMap == 1) {
         // Emitted light joins before the tone curve, so a strong
-        // glow rolls off through ACES like any other bright thing
+        // glow takes the scene look like any other bright thing
         // instead of clipping flat.
         color += emissive;
     }
-    FragColor = vec4(aces(color * uExposure), 1.0);
+    FragColor = vec4(applyLook(color * uExposure), 1.0);
 }
 """
 
