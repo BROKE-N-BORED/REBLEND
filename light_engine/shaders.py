@@ -4,7 +4,7 @@ Five programs, all GLSL 330:
 
 - ``pbr_lite``: the object program. Per-fragment Cook-Torrance PBR
   (GGX distribution, Schlick Fresnel, Smith geometry) with every
-  visible sun, point, and spot light object + ambient (C3; the
+  visible sun, point, spot, disc, and sphere light + ambient (C3/C6; the
   fragment source is generated for the exact visible-light count,
   so Reblend imposes no light cap and never drops one silently),
   roughness/metalness response, procedural texture sampling,
@@ -743,7 +743,8 @@ __LIGHT_LOOP__
 # viewport's uniform upload (C3). Point is 0 because it is the old
 # renderer's one direct-light behaviour; sun and spot are the new
 # branches around it.
-LIGHT_TYPE_CODES = {"point": 0, "sun": 1, "spot": 2}
+LIGHT_TYPE_CODES = {"point": 0, "sun": 1, "spot": 2,
+                    "disc": 3, "sphere": 4}
 
 
 
@@ -912,6 +913,18 @@ def pbr_lite_frag(light_count, shadow_filter="hardware"):
     is why migrated point lights (falloff 0, radius 0), uploaded
     in their scene order, run the old diffuse/specular maths and
     addition order with an attenuation of exactly 1.
+
+    C6 area-lite: a disc (3) or sphere (4) keeps the centre for
+    diffuse and falloff, but its specular representative point is
+    the point on the disc or sphere closest to the surface
+    reflection ray, with the GGX roughness widened by apparent
+    source size. Positive Radius on a point or spot gets that
+    same sphere closest point. A disc is one-sided: its front
+    cosine fades it to nothing edge-on and behind. Area lights
+    are unshadowed by scene eligibility, never by dropping them
+    from this loop. This is an approximation, not LTC: diffuse
+    is centre-based, and a source whose centre is behind a
+    surface does not wrap light around that surface.
     """
     if isinstance(light_count, bool) \
             or not isinstance(light_count, int) or light_count < 0:
@@ -929,8 +942,9 @@ uniform int uShadowLightIndex;"""
     else:
         uniforms = """// Lights (C3): one array element per visible light, in
 // scene order. uLightDirection is the unit direction the light
-// travels (rotated local -Z). uLightType is 0 point, 1 sun, or
-// 2 spot. uLightParams is (falloff, radius cm, cos spot outer
+// travels (rotated local -Z). uLightType is 0 point, 1 sun,
+// 2 spot, 3 area disc, or 4 area sphere. uLightParams is
+// (falloff, radius cm, cos spot outer
 // half-angle, cos spot inner half-angle). uShadowLightIndex is
 // the one designated shadow light's element, or -1 for none.
 uniform int uShadowLightIndex;
@@ -938,13 +952,48 @@ uniform vec3 uLightPos[__LIGHT_COUNT__];
 uniform vec3 uLightColor[__LIGHT_COUNT__];
 uniform vec3 uLightDirection[__LIGHT_COUNT__];
 uniform int uLightType[__LIGHT_COUNT__];
-uniform vec4 uLightParams[__LIGHT_COUNT__];""".replace(
+uniform vec4 uLightParams[__LIGHT_COUNT__];
+
+// C6 closest-point area-lite. The reflection ray starts at the
+// shaded point; these return its nearest representative point
+// on a sphere or on an oriented disc, in world centimetres.
+vec3 closestPointOnSphere(vec3 center, float radius,
+                          vec3 origin, vec3 direction) {
+    float along = max(dot(center - origin, direction), 0.0);
+    vec3 closest = origin + direction * along;
+    vec3 delta = closest - center;
+    float distanceToCenter = length(delta);
+    return distanceToCenter <= radius ? closest
+        : center + delta / max(distanceToCenter, 0.001) * radius;
+}
+
+vec3 closestPointOnDisc(vec3 center, float radius, vec3 normal,
+                        vec3 origin, vec3 direction) {
+    float denominator = dot(direction, normal);
+    vec3 candidate = center;
+    if (abs(denominator) > 0.00001) {
+        float along = dot(center - origin, normal) / denominator;
+        if (along > 0.0) {
+            candidate = origin + direction * along;
+        }
+    } else {
+        float along = max(dot(center - origin, direction), 0.0);
+        vec3 onRay = origin + direction * along;
+        candidate = onRay - normal * dot(onRay - center, normal);
+    }
+    vec3 delta = candidate - center;
+    delta -= normal * dot(delta, normal);
+    float distanceToCenter = length(delta);
+    return center + (distanceToCenter > radius
+        ? delta / max(distanceToCenter, 0.001) * radius : delta);
+}""".replace(
             "__LIGHT_COUNT__", str(light_count))
         loop = """    for (int i = 0; i < __LIGHT_COUNT__; i++) {
         int lightType = uLightType[i];
         float falloff = uLightParams[i].x;
         float radius = uLightParams[i].y;
         vec3 L;
+        vec3 Lspec;
         float attenuation = 1.0;
         float lightRoughness = roughness;
         if (lightType == 1) {
@@ -952,6 +1001,7 @@ uniform vec4 uLightParams[__LIGHT_COUNT__];""".replace(
             // distance falloff. Radius only widens the highlight,
             // against the 100 cm reference the other lights use.
             L = -uLightDirection[i];
+            Lspec = L;
             if (radius > 0.0) {
                 float source = radius / (radius + 100.0);
                 lightRoughness = clamp(
@@ -961,6 +1011,7 @@ uniform vec4 uLightParams[__LIGHT_COUNT__];""".replace(
         } else {
             vec3 toLight = uLightPos[i] - vWorldPos;
             L = normalize(toLight);
+            Lspec = L;
             float distanceToLight = length(toLight);
             float effectiveDistance = distanceToLight;
             if (radius > 0.0) {
@@ -977,6 +1028,27 @@ uniform vec4 uLightParams[__LIGHT_COUNT__];""".replace(
                 lightRoughness = clamp(
                     sqrt(roughness * roughness
                          + 0.25 * source * source), 0.05, 1.0);
+                // C6: specular comes from the source point the
+                // reflection ray passes nearest, not always the
+                // centre. Point and spot Radius is a sphere; a
+                // disc keeps its real oriented face.
+                vec3 reflection = reflect(-V, N);
+                vec3 representative = lightType == 3
+                    ? closestPointOnDisc(
+                        uLightPos[i], radius, uLightDirection[i],
+                        vWorldPos, reflection)
+                    : closestPointOnSphere(
+                        uLightPos[i], radius, vWorldPos, reflection);
+                vec3 toRepresentative = representative - vWorldPos;
+                if (length(toRepresentative) > 0.001) {
+                    Lspec = normalize(toRepresentative);
+                }
+            }
+            if (lightType == 3) {
+                // One-sided disc: full in front of its face,
+                // fading with the front cosine to nothing
+                // edge-on or behind it.
+                attenuation *= max(dot(uLightDirection[i], -L), 0.0);
             }
             if (falloff != 0.0) {
                 attenuation = 1.0 / (1.0 + pow(
@@ -1005,13 +1077,15 @@ uniform vec4 uLightParams[__LIGHT_COUNT__];""".replace(
         if (NdotL <= 0.0) {
             continue;
         }
-        vec3 H = normalize(L + V);
+        float NdotLspec = max(dot(N, Lspec), 0.0);
+        vec3 H = normalize(Lspec + V);
         float NdotV = max(dot(N, V), 0.0);
         float VdotH = max(dot(V, H), 0.0);
         float D = distributionGGX(N, H, lightRoughness);
-        float G = geometrySmith(N, V, L, lightRoughness);
+        float G = geometrySmith(N, V, Lspec, lightRoughness);
         vec3 F = fresnelSchlick(VdotH, F0);
-        vec3 specular = D * F * G / max(4.0 * NdotV * NdotL, 0.001);
+        vec3 specular = NdotLspec <= 0.0 ? vec3(0.0)
+            : D * F * G / max(4.0 * NdotV * NdotLspec, 0.001);
         vec3 kS = F;
         vec3 kD = (vec3(1.0) - kS) * (1.0 - metalness);
         vec3 diffuse = kD * albedo / PI;

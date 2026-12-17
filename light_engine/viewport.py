@@ -92,7 +92,8 @@ with generated normal and roughness detail on units 9-10, overridden
 role by role by the user's own maps. texture_cache_stats() is the
 measured cost, mipmaps included, the Image maps dialog shows.
 
-Light objects (C3): sun, point, and spot lights are scene objects,
+Light objects (C3/C6): sun, point, spot, disc, and sphere lights
+are scene objects,
 but never geometry. They stay out of every mesh draw, buffer, bound,
 shadow-caster list, mesh count, edit session, and geometry pick.
 The shaded program is compiled and cached for the exact visible
@@ -100,7 +101,8 @@ light count -- no Reblend cap and no silently dropped light; a card
 that cannot link the uniforms lands in the plain shader-error state.
 One designated light owns the existing single shadow map. In the
 interactive viewport each visible light draws a screen-size icon
-(point rays, sun rays plus a direction arrow, or a spot cone), the
+(point rays, sun arrow, spot cone, oriented disc, or sphere rings),
+the
 icon picks by pixel distance, and the ordinary transform gizmo then
 moves and rotates it. Icons never draw while the gizmo is suppressed
 or full_quality() is making a clean render. light_cost_info() gives
@@ -328,7 +330,9 @@ GRID_Z = -0.5
 # screen-size icon instead of pretending a light has mesh bounds.
 LIGHT_ICON_COLORS = {"point": (0.94, 0.78, 0.22),
                      "sun": (0.94, 0.52, 0.10),
-                     "spot": (0.22, 0.82, 0.94)}
+                     "spot": (0.22, 0.82, 0.94),
+                     "disc": (0.72, 0.42, 0.96),
+                     "sphere": (0.30, 0.88, 0.52)}
 LIGHT_ICON_SELECTED_COLOR = (1.0, 1.0, 1.0)
 LIGHT_ICON_HIGHLIGHT_COLOR = (1.0, 0.85, 0.2)
 LIGHT_ICON_PICK_RADIUS_PX = 20.0
@@ -3767,7 +3771,11 @@ class Viewport(QOpenGLWidget):
         a sun has long rays plus a world-space direction arrow; a
         spot has its real cone angle (the cone edge is a fixed
         screen-size length, so even a 180 degree cone is drawn
-        truthfully without becoming enormous). The selected light
+        truthfully without becoming enormous). A C6 disc is its
+        real oriented face plus a short front arrow, and a sphere
+        is three rings; both stay screen-sized like every icon,
+        while Radius in centimetres controls the shading. The
+        selected light
         turns white and gains a yellow outer ring instead of a
         mesh selection box it does not have."""
         verts = []
@@ -3859,6 +3867,26 @@ class Viewport(QOpenGLWidget):
                     points = circle(end, u, v, radius, color)
                     for point in points[::3]:
                         line(center, point, color)
+            elif light_type == "disc":
+                direction = self._light_direction_for(sampled)
+                u, v = basis(direction)
+                points = circle(center, u, v, size * 1.9, color,
+                                segments=32)
+                for point in points[::4]:
+                    line(center, point, color)
+                end = offset(center, direction, size * 2.6)
+                line(center, end, color)
+                back = offset(end, direction, -size * 0.5)
+                for axis in (u, v):
+                    line(end, offset(back, axis, size * 0.25), color)
+                    line(end, offset(back, axis, -size * 0.25), color)
+            elif light_type == "sphere":
+                circle(center, right, forward, size * 1.7, color,
+                       segments=32)
+                circle(center, up, forward, size * 1.7, color,
+                       segments=32)
+                circle(center, right, up, size * 1.7, color,
+                       segments=32)
         return verts
 
     def _draw_light_icons(self, gl, proj, view):

@@ -474,11 +474,15 @@ LIGHT_TYPE_DISPLAY = (
     ("sun", "Sun"),
     ("point", "Point"),
     ("spot", "Spot"),
+    ("disc", "Area disc"),
+    ("sphere", "Area sphere"),
 )
 
 LIGHT_HELP = {
     "type": "A sun shines one way everywhere, a point shines "
-            "every way from one spot, and a spot shines in a cone.",
+            "every way from one spot, a spot shines in a cone, "
+            "an area disc shines softly from its face, and an "
+            "area sphere shines softly every way.",
     "color": "The color of the light.",
     "intensity": "How bright the light is. 0 is off, and there "
                  "is no top end.",
@@ -487,16 +491,20 @@ LIGHT_HELP = {
                "fades faster. A sun has no distance, so this "
                "does not apply to one.",
     "radius": "How big the light itself is, in centimeters. "
-              "0 is a hard point, and bigger softens it.",
+              "0 is a hard point, and bigger makes a wider, "
+              "softer highlight. This is an area light size.",
     "spot_angle": "How wide the whole cone opens, in degrees. "
                   "0 is a closed cone and 180 is a half ball.",
     "spot_blend": "How much of the cone edge fades instead of "
                   "cutting. 0 is a hard edge, 1 fades all the way.",
     "shadow": "Lets this light make shadows when it is the "
               "scene shadow light below.",
-    "shadow_picker": "One light makes the scene shadows. It must "
-                     "be visible with Cast shadow on; every other "
-                     "light still lights the scene.",
+    "shadow_picker": "One sun, point, or spot makes the scene "
+                     "shadows. It must be visible with Cast shadow "
+                     "on. Area lights never make shadows, but "
+                     "every light still lights the scene.",
+    "shadow_area": "Area lights do not make shadows. Pick a sun, "
+                   "point, or spot below for scene shadows.",
     "shadow_bias": "Shadow cleanup for this light. 1 is the "
                    "normal setting. Higher can remove stripes "
                    "but may lift shadows away from contact; "
@@ -507,6 +515,12 @@ LIGHT_HELP = {
     "direction_point": "A point light shines every way, so "
                        "rotation does not change where its "
                        "light goes. Move its position instead.",
+    "direction_sphere": "An area sphere shines every way, so "
+                        "rotation does not change where its "
+                        "light goes. Move it or change Radius.",
+    "direction_disc": "Rotation above aims the disc face. At zero "
+                      "rotation it faces straight down and lights "
+                      "only what is in front of that face.",
 }
 
 # One row per light number, in the order the section shows them:
@@ -523,15 +537,15 @@ LIGHT_HELP = {
 # is kept for when the type comes back.
 LIGHT_UI = (
     {"key": "intensity", "label": "Intensity",
-     "types": ("sun", "point", "spot"),
+     "types": ("sun", "point", "spot", "disc", "sphere"),
      "low": 0.0, "high": 1000000000.0, "step": 0.1,
      "decimals": 3, "suffix": "", "help": "intensity"},
     {"key": "falloff", "label": "Falloff",
-     "types": ("point", "spot"),
+     "types": ("point", "spot", "disc", "sphere"),
      "low": 0.0, "high": 1000000000.0, "step": 0.1,
      "decimals": 3, "suffix": "", "help": "falloff"},
     {"key": "radius", "label": "Radius",
-     "types": ("sun", "point", "spot"),
+     "types": ("sun", "point", "spot", "disc", "sphere"),
      "low": 0.0, "high": 1000000000.0, "step": 1.0,
      "decimals": 1, "suffix": " cm", "help": "radius"},
     {"key": "spot_angle", "label": "Spot angle",

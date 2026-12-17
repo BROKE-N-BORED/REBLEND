@@ -33,7 +33,8 @@ from .inspector_data import (FIELD_HELP, LIGHT_HELP,
                              _physics_enabled)
 from .inspector_data import layout_rows_for, param_knobs_for
 from .inspector_data import wear_rows_for
-from .scene import (EMITTER_COLLIDE, EMITTER_PRESETS, EMITTER_SHAPES,
+from .scene import (AREA_LIGHT_TYPES, EMITTER_COLLIDE,
+                    EMITTER_PRESETS, EMITTER_SHAPES,
                     MATERIAL_PRESETS, default_light_params,
                     default_smooth_shading,
                     find_object, geometry_objects, light_objects,
@@ -1467,7 +1468,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # Lights (C3): one menu button in the grid cell beside
         # Emitter, so the pane asks for no more height or width
         # than it already did and the outliner keeps every row
-        # it had on a 1366x768 screen. The three types are the
+        # it had on a 1366x768 screen. The five types are the
         # menu; nothing is picked by default.
         self._add_light_menu = QtWidgets.QMenu(self)
         self._add_light_menu.setToolTipsVisible(True)
@@ -1482,6 +1483,12 @@ class MainWindow(QtWidgets.QMainWindow):
                          "from one spot.",
                 "spot": "Add a spot light. It shines in a cone, "
                         "and rotation aims it.",
+                "disc": "Add an area disc. It shines softly "
+                        "from one face, and rotation aims it. "
+                        "Area lights do not make shadows.",
+                "sphere": "Add an area sphere. It shines softly "
+                          "every way. Area lights do not make "
+                          "shadows.",
             }[light_type])
             action.triggered.connect(
                 lambda _checked=False, t=light_type: self._add_light(t))
@@ -1489,7 +1496,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._add_light_menu.addAction(action)
         self._add_light_btn = QtWidgets.QPushButton("Light")
         self._add_light_btn.setToolTip(
-            "Add a sun, point, or spot light. It lands in the "
+            "Add a sun, point, spot, area disc, or area sphere. "
+            "It lands in the "
             "object list, selected, with its controls in the "
             "inspector.")
         self._add_light_btn.setMenu(self._add_light_menu)
@@ -2550,9 +2558,10 @@ class MainWindow(QtWidgets.QMainWindow):
         index = self._light_type_combo.findData(light_type)
         if index >= 0:
             self._light_type_combo.setCurrentIndex(index)
-        self._light_direction_label.setText(
-            LIGHT_HELP["direction_point"] if light_type == "point"
-            else LIGHT_HELP["direction"])
+        self._light_direction_label.setText(LIGHT_HELP[
+            {"point": "direction_point",
+             "sphere": "direction_sphere",
+             "disc": "direction_disc"}.get(light_type, "direction")])
         self._light_color_swatch.setStyleSheet(
             f"background: {params['color']};")
         for entry in LIGHT_UI:
@@ -2562,6 +2571,10 @@ class MainWindow(QtWidgets.QMainWindow):
             for widget in self._light_rows[key]:
                 widget.setEnabled(applies)
         self._light_shadow_check.setChecked(bool(params["shadow"]))
+        area = light_type in AREA_LIGHT_TYPES
+        self._light_shadow_check.setEnabled(not area)
+        self._light_shadow_label.setText(
+            LIGHT_HELP["shadow_area"] if area else LIGHT_HELP["shadow"])
         self._refresh_shadow_light_picker()
         self._refresh_light_cost()
 
@@ -2578,7 +2591,9 @@ class MainWindow(QtWidgets.QMainWindow):
             notes = []
             if obj.get("visible", True) is False:
                 notes.append("hidden")
-            if not params["shadow"]:
+            if params["type"] in AREA_LIGHT_TYPES:
+                notes.append("area, no shadows")
+            elif not params["shadow"]:
                 notes.append("cast off")
             label = obj["name"] + (f" ({', '.join(notes)})"
                                    if notes else "")
@@ -4744,9 +4759,11 @@ class MainWindow(QtWidgets.QMainWindow):
         """Add one light (C3), selected, as one undo step. The
         scene owns what a new light starts as; the window only
         names it the way the other Add buttons name theirs. It
-        starts able to cast, but the C5 picker id does not move,
-        so it cannot steal the one map. The first light in an
-        otherwise lightless scene is designated. Returns the
+        A sun, point, or spot starts able to cast, but the C5
+        picker id does not move while a capable light already
+        exists, so it cannot steal the one map. The first
+        shadow-capable light is designated; an area light never
+        is. Returns the
         light, or None for a type the menu never offers."""
         labels = dict(LIGHT_TYPE_DISPLAY)
         if light_type not in labels:
@@ -4755,9 +4772,12 @@ class MainWindow(QtWidgets.QMainWindow):
         obj = new_light(
             light_type,
             name=f"{labels[light_type]} {len(self.scene['objects']) + 1}")
-        first = not light_objects(self.scene)
+        had_capable = any(
+            self._light_params(o)["type"] not in AREA_LIGHT_TYPES
+            for o in light_objects(self.scene))
         self.scene["objects"].append(obj)
-        if first:
+        if not had_capable and light_type not in AREA_LIGHT_TYPES \
+                and self.scene.get("shadow_light_id") is None:
             self.scene["shadow_light_id"] = obj["id"]
         self._select(obj["id"])
         self._refresh_counts()
@@ -4877,7 +4897,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 or self._light_params(obj)["type"] == light_type:
             return False
         self._push_undo()
-        self._stored_light_params(obj)["type"] = light_type
+        stored = self._stored_light_params(obj)
+        stored["type"] = light_type
+        if light_type in AREA_LIGHT_TYPES and not stored["radius"]:
+            # A size is what makes it an area light. Only a zero
+            # radius takes the new-light starting size; every
+            # number the user set stays exactly as set.
+            stored["radius"] = 50.0
         self._refresh_outliner()
         self._refresh_inspector()
         self._viewport.update()
@@ -4916,7 +4942,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._refreshing:
             return False
         obj = self._selected_light()
-        if obj is None or bool(self._light_params(obj)["shadow"]) == bool(checked):
+        if obj is None \
+                or self._light_params(obj)["type"] in AREA_LIGHT_TYPES \
+                or bool(self._light_params(obj)["shadow"]) == bool(checked):
             return False
         self._push_undo()
         self._stored_light_params(obj)["shadow"] = bool(checked)

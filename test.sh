@@ -52,7 +52,8 @@ run "A2 headless" \
   test_light_engine.LightObjectTests \
   test_light_engine.ShadowFilterTests \
   test_light_engine.ShadowBiasTests \
-  test_light_engine.ShadowPickerTests
+  test_light_engine.ShadowPickerTests \
+  test_light_engine.AreaLightTests
 run "B2 headless" \
   test_light_engine.ObjImportTests test_light_engine.GlbImportTests \
   test_light_engine.ObjExportTests test_light_engine.GlbExportTests \
@@ -218,6 +219,12 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
   run "C42b QtShadowPickerCache remaining 2" \
     test_light_engine.QtShadowPickerCacheTests.test_animation_quality_bias_and_old_scene \
     test_light_engine.QtShadowPickerCacheTests.test_gui_1366_picker_checkbox_bias_undo_duplicate_delete
+  run "C43a QtAreaLight first 2" \
+    test_light_engine.QtAreaLightTests.test_disc_sphere_radius_orientation_and_roughness \
+    test_light_engine.QtAreaLightTests.test_many_area_lights_exact_count_and_sandbox_cost
+  run "C43b QtAreaLight remaining 2" \
+    test_light_engine.QtAreaLightTests.test_c5_picker_cache_and_unshadowed_area \
+    test_light_engine.QtAreaLightTests.test_gui_1366_icons_gizmo_animation_undo
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

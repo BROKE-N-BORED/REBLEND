@@ -8,7 +8,8 @@ Scene JSON (format v2, T6):
                            (default "object"),
                    "light": { ... } (light objects only, C3 — shape
                            is "light", params is {}, and the dict is
-                           {type: "sun"|"point"|"spot", color,
+                           {type: "sun"|"point"|"spot"|"disc"|"sphere",
+                           color,
                            intensity, falloff, radius, spot_angle,
                            spot_blend, shadow, shadow_bias}; see
                            default_light_params. A light shines
@@ -547,11 +548,16 @@ def new_emitter(name=None, position=None, params=None):
 # object's rotated local -Z (light_direction), so rotation
 # [0, 0, 0] shines straight down in this z-up world; a sun uses
 # only that direction, a spot aims its cone along it, and a point
-# light ignores it. Ambient is not an object — it stays the sole
+# light ignores it. C6 area-lite lights are a one-sided disc
+# (rotation aims its face) or a sphere (every way); both use the
+# stored radius as their real size and never cast shadows.
+# Ambient is not an object — it stays the sole
 # legacy scene["lights"] entry, because it has no place in the
 # scene to select or move.
-LIGHT_TYPES = ("sun", "point", "spot")
-_LIGHT_NAMES = {"sun": "Sun", "point": "Point", "spot": "Spot"}
+LIGHT_TYPES = ("sun", "point", "spot", "disc", "sphere")
+AREA_LIGHT_TYPES = ("disc", "sphere")
+_LIGHT_NAMES = {"sun": "Sun", "point": "Point", "spot": "Spot",
+                "disc": "Area disc", "sphere": "Area sphere"}
 # Per-type starting values for a NEW light. Intensity is a plain
 # multiplier on the color (the same numbers the old key/fill/rim
 # slots carried, so 0.9 still means what it meant); point and spot
@@ -561,6 +567,11 @@ _LIGHT_TYPE_DEFAULTS = {
     "sun": {"intensity": 1.0, "falloff": 0.0},
     "point": {"intensity": 2.0, "falloff": 2.0},
     "spot": {"intensity": 3.0, "falloff": 2.0},
+    # An area light with no size would just be a point, so a new
+    # disc or sphere starts 50 cm in radius. That is a starting
+    # value only: Radius itself is 0 and up with no ceiling.
+    "disc": {"intensity": 3.0, "falloff": 2.0, "radius": 50.0},
+    "sphere": {"intensity": 3.0, "falloff": 2.0, "radius": 50.0},
 }
 # The old fixed slots, in the order the viewport shaded them. The
 # migration appends in THIS order whatever order an old file stored
@@ -617,7 +628,8 @@ def default_light_params(raw=None, light_type="point"):
     from `raw` with defaults, so a missing or partial dict still
     loads whole and loading never fails on a bad one.
 
-      type        "sun" | "point" | "spot" — a valid stored type
+      type        "sun" | "point" | "spot" | "disc" | "sphere"
+                  — a valid stored type
                   wins, then `light_type`, then "point"
       color       "#rrggbb"
       intensity   multiplier on the color, 0 and up, no ceiling
@@ -625,13 +637,16 @@ def default_light_params(raw=None, light_type="point"):
                   0 means NO falloff (what the old key/fill/rim
                   slots did — distance never dimmed them), 2 is
                   the physical inverse square
-      radius      light size in cm, 0 and up (0 = a hard point)
+      radius      light size in cm, 0 and up (0 = a hard point;
+                  a new disc or sphere starts at 50)
       spot_angle  the spot cone's FULL angle in degrees, 0..180
                   (the half-angle a shader wants is half of this)
       spot_blend  0..1, how much of the cone edge fades instead of
                   cutting (0 = a hard edge)
-      shadow      bool; whether this light may make shadows
-                  when the scene picker designates it (C5)
+      shadow      bool; whether a sun, point, or spot may make
+                  shadows when designated (C5). Kept on an area
+                  light for a type switch back, but C6 area
+                  lights are always unshadowed
       shadow_bias multiplier on SH3's slope-scaled and normal-
                   offset receiver bias, 0 and up; 1 is SH3 exactly
 
@@ -652,7 +667,8 @@ def default_light_params(raw=None, light_type="point"):
                                     starting["intensity"], 0.0),
         "falloff": _finite_number(raw.get("falloff"),
                                   starting["falloff"], 0.0),
-        "radius": _finite_number(raw.get("radius"), 0.0, 0.0),
+        "radius": _finite_number(raw.get("radius"),
+                                 starting.get("radius", 0.0), 0.0),
         "spot_angle": _finite_number(raw.get("spot_angle"), 45.0,
                                      0.0, 180.0),
         "spot_blend": _finite_number(raw.get("spot_blend"), 0.25,
@@ -721,12 +737,25 @@ def geometry_objects(scene):
             and obj.get("kind", "object") == "object"]
 
 
+def _stored_light_type(obj):
+    light = obj.get("light") if isinstance(obj, dict) else None
+    kind = light.get("type") if isinstance(light, dict) else None
+    return kind if kind in LIGHT_TYPES else "point"
+
+
+def is_area_light(obj):
+    """True for a C6 disc or sphere area-lite light."""
+    return _is_light(obj) and _stored_light_type(obj) in AREA_LIGHT_TYPES
+
+
 def _legacy_shadow_light(scene):
     """C3/SH4's choice, kept for migration and hand-built scenes
-    with no usable picker value: first visible light with shadow
-    on, else first visible light, else None."""
+    with no usable picker value: first visible shadow-capable
+    light with shadow on, else first visible shadow-capable
+    light, else None. C6 area lights are never chosen."""
     visible = [obj for obj in light_objects(scene)
-               if obj.get("visible", True) is not False]
+               if obj.get("visible", True) is not False
+               and not is_area_light(obj)]
     for obj in visible:
         light = obj.get("light")
         if isinstance(light, dict) and light.get("shadow") is True:
@@ -762,7 +791,11 @@ def shadow_light(scene):
     it restores the same designation. Scenes with no usable picker
     value keep the old first-designated/first-visible fallback."""
     obj = designated_shadow_light(scene)
-    if obj is None or obj.get("visible", True) is False:
+    if obj is None or obj.get("visible", True) is False \
+            or is_area_light(obj):
+        # An explicitly designated area light stays designated
+        # in the data and picker, but makes no map and lets no
+        # other light silently take over.
         return None
     # The legacy fallback could be a light whose old flag was off;
     # it really did cast before C5, so an absent/stale picker keeps
@@ -790,10 +823,11 @@ def _normalize_shadow_picker(scene, raw):
             scene["shadow_light_id"] = wanted
             return
     chosen = _legacy_shadow_light(scene)
-    if chosen is None and lights:
-        chosen = next((o for o in lights
+    capable = [o for o in lights if not is_area_light(o)]
+    if chosen is None and capable:
+        chosen = next((o for o in capable
                        if isinstance(o.get("light"), dict)
-                       and o["light"].get("shadow") is True), lights[0])
+                       and o["light"].get("shadow") is True), capable[0])
     if chosen is not None:
         chosen["light"] = default_light_params(chosen.get("light"))
         chosen["light"]["shadow"] = True

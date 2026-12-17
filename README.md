@@ -135,7 +135,7 @@ given, the example tabletop scene opens.
   and Edit mode alike. The view is never saved into the scene, and
   renders and exports always use full Shaded quality.
 - Add panel: add a primitive, an emitter (fire preset by default),
-  or a light (Sun, Point, or Spot, below).
+  or a light (Sun, Point, Spot, Area disc, or Area sphere).
   Inspector: collapsible sections (Object, Transform, Light for a light,
   Emitter for an emitter, Physics) with
   a plain-words line under every field, plus a one-line material
@@ -230,21 +230,28 @@ given, the example tabletop scene opens.
   are warned about; .obj rotation, alpha cutoff, and glow strength
   above 1 ride in comments Reblend reads back but other tools may
   ignore; procedural styles themselves do not export as pictures.
-- Lights (C3), from the Light button in the Add panel: Sun, Point,
-  or Spot. A light is a real object in the object list. Click its
+- Lights (C3/C6), from the Light button in the Add panel: Sun,
+  Point, Spot, Area disc, or Area sphere. A light is a real object in the object list. Click its
   icon in the viewport or its row in the list, then move, rotate,
   duplicate, delete, rename, or animate it with the same gizmo,
   inspector, and timeline as anything else. A sun shines one way
   everywhere and has no distance, a point shines every way from one
-  spot, and a spot shines in a cone. Rotation aims a sun or a spot:
-  at zero rotation a light shines straight down. The Light section
+  spot, and a spot shines in a cone. An area disc shines softly
+  from one round face and an area sphere shines softly every way.
+  Rotation aims a sun, spot, or disc: at zero rotation it shines
+  or faces straight down. The Light section
   in the inspector carries the type, colour, intensity, falloff,
   radius, and, for a spot, the cone angle and edge blend, each with
   a plain-words line under it. Switching type keeps every stored
   number. Falloff 0 never fades with distance, 2 fades the way real
   light does, and more fades faster; the reference distance is
   100 cm. Radius is how big the light itself is: 0 is a hard point,
-  and bigger softens the near falloff and the highlight. Intensity,
+  and bigger softens the near falloff and makes a wider highlight.
+  A new disc or sphere starts at 50 cm. Their highlight comes from
+  the source point nearest the surface reflection, with roughness
+  widened by the source size; positive Radius on a point or spot
+  gets the same sphere treatment. A disc lights only in front of
+  its face and fades edge-on. Intensity,
   falloff, and radius have no top end in Reblend, and there is no
   limit on how many lights a scene may carry. Every visible light
   is sent to the graphics card. If the card itself cannot build a
@@ -260,14 +267,18 @@ given, the example tabletop scene opens.
   the same as it did; ambient light stays a scene setting, because
   it has no place to select or move. Deleting every light sticks,
   and a scene with no visible lights still renders its ambient and
-  environment light. Each light has Cast shadow and Shadow bias,
-  and the Light section's Scene shadow light picker chooses the one
-  light that makes shadows, or none. Older scenes keep the light
+  environment light. Each sun, point, and spot has Cast shadow and
+  Shadow bias, and the Light section's Scene shadow light picker
+  chooses the one that makes shadows, or none. Area lights stay in
+  the picker labelled as making no shadows; designating one makes
+  no shadow map and no other light silently takes over. Older scenes keep the light
   that was already making them. A hidden or unchecked designated
   light makes no shadow and no other light silently takes over;
-  every light still lights the scene. Honest limits: there is no
-  shadow map per light, no area light, and no exposure control in
-  this step. The
+  every light still lights the scene. Honest limits: area-lite is
+  a closest-point approximation, not rectangle LTC; diffuse uses
+  the source centre, a centre behind a surface does not wrap light
+  around it, and there is no shadow map per light or exposure
+  control in this step. The
   shadow is still the existing single shadow map, so a spot does not
   get a cone-shaped shadow map of its own. Lights do not export to
   .obj or .glb: those exports carry geometry, and every skipped
@@ -336,7 +347,7 @@ Scenes are JSON files: objects (shape, size, position, rotation, scale,
 material), cameras (name, position, look at), ambient light, and
 animation (frames per second, end frame, keyframes). Real lights (C3)
 are objects of kind `light`, with the ordinary name, position, rotation,
-scale, and visibility plus a `light` entry: type (sun / point / spot),
+scale, and visibility plus a `light` entry: type (sun / point / spot / disc / sphere),
 colour, intensity, falloff, radius, spot angle, spot blend, and the
 Cast shadow flag, and shadow bias; top-level `shadow_light_id`
 names the one designated light or is null. Every field is always stored, so
@@ -432,7 +443,7 @@ and the rest run.
 too big under load (a Qt test process grows about 50 MB per test and
 gets killed), so each group runs in its own process and the script
 fails if any group fails. The groups are A2/B2 (headless) and A1/C1/C2/
-C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b/C33a/C33b/C34a/C34b/C35a/C35b/C36a/C36b/C37a/C37b/C38a/C38b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests, MeshEditTests, ShadingModeTests, MeshConstructionTests, MeshPrecisionTests, ImageMapTests, and LightObjectTests ride in A2. The suite holds 826 tests. The drag
+C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b/C33a/C33b/C34a/C34b/C35a/C35b/C36a/C36b/C37a/C37b/C38a/C38b/C39a/C39b/C40a/C40b/C41a/C41b/C42a/C42b/C43a/C43b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests, MeshEditTests, ShadingModeTests, MeshConstructionTests, MeshPrecisionTests, ImageMapTests, LightObjectTests, shadow tests, and AreaLightTests ride in A2. The suite holds 856 tests. The drag
 tests run as two method lists (D1/D2) for the same reason. C25
 (QtPieMenu) was retired in R2 — the wheel replaces the pie menu.
 CI runs the
