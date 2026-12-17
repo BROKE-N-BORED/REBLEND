@@ -1699,7 +1699,28 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addLayout(cam_row)
         info_row = QtWidgets.QHBoxLayout()
         self._tri_label = QtWidgets.QLabel("")
+        # SH5: the counts are the one part of this row that can
+        # grow without end, so they wrap when a narrow window
+        # needs the room instead of clipping the shadow label
+        # or the frame readout, or forcing the window wider.
+        self._tri_label.setWordWrap(True)
         info_row.addWidget(self._tri_label, 1)
+        # SH5: the current ladder rung in plain words, display
+        # only — no new setting. It shows the viewport's own
+        # level from the first paint, moves in the same call
+        # that steps the tuner or pins a mode, and an export's
+        # temporary top level never touches it.
+        self._quality_label = QtWidgets.QLabel(
+            self._viewport.quality_label())
+        self._quality_label.setToolTip(
+            "The shadow level the viewport is using right now. "
+            "It steps down on its own when frames run slow and "
+            "back up when they are fast, and Draft, Balanced, "
+            "and Final pin it. Renders and exports always use "
+            "the top level.")
+        info_row.addWidget(self._quality_label)
+        self._viewport.quality_level_changed.connect(
+            self._refresh_quality_label)
         # Live measurements (UI10): the measured FPS + ms/frame
         # readout, next to the object/triangle counts. Hidden until
         # the viewport has measured enough paints — a hidden widget
@@ -1708,9 +1729,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self._frame_stats_label = QtWidgets.QLabel("")
         self._frame_stats_label.setVisible(False)
         info_row.addWidget(self._frame_stats_label)
-        self._budget_label = QtWidgets.QLabel("")
-        info_row.addWidget(self._budget_label)
         layout.addLayout(info_row)
+        # The soft-budget warning gets its own line, only while
+        # it has something to say (SH5): in the row it was the
+        # longest text there, and a heavy scene in a narrow
+        # window would have squeezed the counts, the shadow
+        # label, and the frame readout into clips.
+        self._budget_label = QtWidgets.QLabel("")
+        self._budget_label.setWordWrap(True)
+        self._budget_label.setVisible(False)
+        layout.addWidget(self._budget_label)
         return pane
 
     def _build_build_row(self):
@@ -3325,9 +3353,20 @@ class MainWindow(QtWidgets.QMainWindow):
                 f"Over the {SOFT_TRI_BUDGET:,} soft budget. "
                 "Still fine, just heavier")
             self._budget_label.setStyleSheet("color: #d8a020;")
+            self._budget_label.setVisible(True)
         else:
             self._budget_label.setText("")
             self._budget_label.setStyleSheet("")
+            self._budget_label.setVisible(False)
+
+    def _refresh_quality_label(self):
+        # SH5: display only. The viewport fires this the moment
+        # its level changes, so the words and the rung can
+        # never disagree; nothing here touches the scene, the
+        # undo stack, or the unsaved mark.
+        text = self._viewport.quality_label()
+        if self._quality_label.text() != text:
+            self._quality_label.setText(text)
 
     def _refresh_frame_stats(self):
         # Live measurements (UI10): the viewport's rolling average,

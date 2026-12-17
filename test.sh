@@ -232,6 +232,12 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
   run "C44b QtFilmLook remaining 2" \
     test_light_engine.QtFilmLookTests.test_png_still_frames_opaque_and_video_rgb \
     test_light_engine.QtFilmLookTests.test_gui_1366_controls_undo_typed_and_save_load
+  run "C45a QtQualityLabel first 2" \
+    test_light_engine.QtQualityLabelTests.test_all_six_rungs_exact_words_no_scene_change \
+    test_light_engine.QtQualityLabelTests.test_tuner_step_shows_in_the_same_frame
+  run "C45b QtQualityLabel remaining 2" \
+    test_light_engine.QtQualityLabelTests.test_pinned_modes_restored_mode_and_export_return \
+    test_light_engine.QtQualityLabelTests.test_gui_1366_and_smaller_fit_without_clipping
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

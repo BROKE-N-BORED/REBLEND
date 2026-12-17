@@ -355,13 +355,22 @@ given, the example tabletop scene opens.
 - The info row under the viewport shows the measured frame rate
   (frames per second and milliseconds per frame, a rolling average
   over the last 30 paints) next to the object and triangle counts,
-  once enough paints have been measured. Behind it, the viewport
-  tunes its own cost silently: if frames run slow it steps down
-  (smaller shadow map, then shadows off, then a lower render
-  scale) and steps back up when frames are fast again, so a heavy
-  scene stays interactive. There is no setting for it — the
-  viewport looks after itself. Exported frames and video always
-  render at full quality, whatever level the viewport sits at.
+  once enough paints have been measured, and the shadow level the
+  viewport is using right now in plain words (SH5): Shadows: Full,
+  High, Half, Off, Off with a smaller picture, or Off with a
+  half-size picture. Behind it, the viewport tunes its own cost:
+  if frames run slow it steps down (smaller shadow map, then
+  shadows off, then a lower render scale) and steps back up when
+  frames are fast again, so a heavy scene stays interactive, and
+  the label moves in the same frame as the step instead of the
+  change being silent. Draft, Balanced, and Final pin the level
+  and the label names the rung they pin, a remembered mode
+  included. The label is display only, not a new setting. Counts
+  wrap whole in a narrow window and the soft-budget warning has
+  its own line, so nothing in the row is clipped. Exported frames
+  and video always render at full quality, whatever level the
+  viewport sits at; the label keeps naming the viewport's own
+  rung through an export, so it neither flickers nor goes stale.
 - Edit menu: Undo / Redo (up to 50 steps each).
 
 ## Scene format
@@ -468,7 +477,7 @@ and the rest run.
 too big under load (a Qt test process grows about 50 MB per test and
 gets killed), so each group runs in its own process and the script
 fails if any group fails. The groups are A2/B2 (headless) and A1/C1/C2/
-C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b/C33a/C33b/C34a/C34b/C35a/C35b/C36a/C36b/C37a/C37b/C38a/C38b/C39a/C39b/C40a/C40b/C41a/C41b/C42a/C42b/C43a/C43b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests, MeshEditTests, ShadingModeTests, MeshConstructionTests, MeshPrecisionTests, ImageMapTests, LightObjectTests, shadow tests, and AreaLightTests ride in A2. The suite holds 856 tests. The drag
+C3/D1/D2/C6/C7/C8/C9/C10/C11/C12/C13/C14/C15/C16/C17/C18/C19/C20/C21/C22/C23/C24/C26/C27/C28/C29/C30/C31/C32a/C32b/C33a/C33b/C34a/C34b/C35a/C35b/C36a/C36b/C37a/C37b/C38a/C38b/C39a/C39b/C40a/C40b/C41a/C41b/C42a/C42b/C43a/C43b/C44a/C44b/C45a/C45b (Qt, only with `LIGHT_ENGINE_QT_TESTS=1`); PackTests, MeshEditTests, ShadingModeTests, MeshConstructionTests, MeshPrecisionTests, ImageMapTests, LightObjectTests, shadow tests, AreaLightTests, and FilmLookTests ride in A2. The suite holds 866 tests. The drag
 tests run as two method lists (D1/D2) for the same reason. C25
 (QtPieMenu) was retired in R2 — the wheel replaces the pie menu.
 CI runs the

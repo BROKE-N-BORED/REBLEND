@@ -43,9 +43,13 @@ and the tuner below. Self-tuning quality (UI11): when paints arrive
 steadily and the rolling average stays over the 24 fps budget, the
 viewport steps down a quality ladder (smaller shadow map, shadows
 off, lower render scale) and steps back up when frames are fast
-again — hysteresis-guarded, no user-visible setting. Exports always
-render at full quality (full_quality), whatever level the tuner
-sits at.
+again — hysteresis-guarded. SH5 shows the current rung in plain
+words in the window's info row (QUALITY_LEVEL_LABELS), display
+only: the label follows the viewport's own level the moment it
+changes, and an export override never moves it, so a render
+causes no flicker and leaves no stale label behind. Exports
+always render at full quality (full_quality), whatever level the
+tuner sits at.
 
 Viewport shading modes (SHD): Shaded is the render above and the
 launch default, so an existing scene opens looking exactly as it
@@ -289,6 +293,13 @@ TUNER_CONTINUOUS_GAP_MS = 500.0
 # shadows off, then two steps of lower render scale.
 QUALITY_LEVELS = ((2048, 1.0), (1024, 1.0), (512, 1.0),
                   (None, 1.0), (None, 0.75), (None, 0.5))
+# SH5: one plain label per rung, in ladder order, for the info
+# row under the viewport. Display only — no new setting, and
+# the words are the plan's exact six.
+QUALITY_LEVEL_LABELS = ("Shadows: Full", "Shadows: High",
+                        "Shadows: Half", "Shadows: Off",
+                        "Shadows: Off, smaller picture",
+                        "Shadows: Off, half-size picture")
 
 # Quality modes (R2: the wheel's Depth page, UI15's surface).
 # "auto" is the tuner itself; the other three pin the ladder to a
@@ -527,6 +538,11 @@ class Viewport(QOpenGLWidget):
     # The window updates its FPS readout from frame_stats(); no
     # payload — the numbers live on the viewport.
     frame_stats_changed = QtCore.Signal()
+    # SH5: fired the moment the viewport's ladder level really
+    # changes — a tuner step or a pinned mode — so the window's
+    # plain label is never a frame behind. An export override
+    # does not change the viewport level and never fires it.
+    quality_level_changed = QtCore.Signal()
     # M1: element selection or edit controls changed; the window
     # refreshes its plain-words selection label and buttons.
     edit_selection_changed = QtCore.Signal()
@@ -2852,6 +2868,20 @@ class Viewport(QOpenGLWidget):
         level = 0 if self._quality_override else self._quality_level
         return level, shadow_size, scale
 
+    @property
+    def quality_level(self):
+        """The viewport's own ladder level (SH5), 0..5. This is
+        not quality_info()'s effective level: a full_quality()
+        export override renders at 0 without moving the
+        viewport, so this stays where the editor really sits
+        through the whole export and after it."""
+        return self._quality_level
+
+    def quality_label(self):
+        """The plain info-row words for the viewport's current
+        ladder level (SH5)."""
+        return QUALITY_LEVEL_LABELS[self._quality_level]
+
     def shadow_filter_info(self):
         """(filter, reason): hardware PCF or Poisson fallback."""
         return self._shadow_filter, self._shadow_filter_reason
@@ -2940,6 +2970,10 @@ class Viewport(QOpenGLWidget):
         self._tuner_slow = 0
         self._tuner_fast = 0
         self._tuner_settle = TUNER_SETTLE_FRAMES
+        # SH5: the label moves with the level itself, in this
+        # same call — a tuner step is visible within the frame
+        # that caused it, not on some later repaint.
+        self.quality_level_changed.emit()
         # The shadow map + scaled FBO change lazily on the next
         # paint, where the GL context is current; this just asks
         # for that paint.

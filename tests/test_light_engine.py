@@ -10934,11 +10934,12 @@ class QtFrameStatsTests(unittest.TestCase):
 @unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
 class QtViewportTunerTests(unittest.TestCase):
     """UI11 (U35/U36) + SH1: the viewport measures its own frame
-    time and steps down a quality ladder silently — full quality
+    time and steps down a quality ladder — full quality
     (2048 shadow map), the old full quality as fallback (1024
     map), smaller shadow map (512), shadows off, then two steps
     of lower render scale — six rungs, and back up when frames
-    are fast again. No setting is shown. The steps are
+    are fast again. SH5 shows the rung in plain words, display
+    only; the steps are
     hysteresis-guarded: 30 consecutive slow samples to step
     down, 60 consecutive fast samples to step back up, a dead
     band between the 41.7 ms step-down threshold and the 20 ms
@@ -11107,8 +11108,9 @@ class QtViewportTunerTests(unittest.TestCase):
         self.assertEqual(viewport.quality_info()[0], 2)
 
     def test_no_user_visible_quality_setting(self):
-        """The tuner is silent: no control, menu, or tooltip
-        anywhere in the window names the quality level."""
+        """SH5 shows the rung in plain shadow words, but no
+        control, menu, or tooltip anywhere in the window turns
+        it into a quality setting."""
         from PySide6 import QtWidgets
         window = self._open_tavern()
         texts = []
@@ -11129,6 +11131,7 @@ class QtViewportTunerTests(unittest.TestCase):
             texts.append(widget.toolTip())
             texts.append(widget.windowTitle())
         joined = " ".join(texts)
+        self.assertIn("Shadows: Full", joined)
         self.assertNotIn("quality", joined.lower())
 
     def test_export_forces_full_quality(self):
@@ -14113,17 +14116,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-sh5", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-ui15", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-sh5-RELEASE.zip",
+            "name": "REBLEND-v0.2-ui15-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-sh5-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-ui15-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14137,7 +14140,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-sh5", with_sha=True):
+    def _release(self, tag="v0.2-ui15", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14165,13 +14168,13 @@ class UpdaterTests(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as archive:
             archive.writestr("main.py", replace_main)
             archive.writestr("light_engine/__init__.py",
-                             "__version__ = \"0.2-sh5\"\n")
+                             "__version__ = \"0.2-ui15\"\n")
             archive.writestr("newfile.txt", "new\n")
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-sh5"):
+    def _stage(self, tmp, app=None, tag="v0.2-ui15"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14195,27 +14198,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-c4, so the updater
+        # Pinned: this tree ships as v0.2-sh5, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-c4")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-sh5")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-c4")
+        payload = _release_payload(tag="v0.2-sh5")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-c4")
+        self.assertEqual(result["latest"], "v0.2-sh5")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-sh5")).encode()}))
+                    _release_payload(tag="v0.2-ui15")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-sh5")
+        self.assertEqual(result["latest"], "v0.2-ui15")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14284,10 +14287,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-sh5", "assets": [
+        payload = {"tag_name": "v0.2-ui15", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-sh5-RELEASE.zip",
+            {"name": "REBLEND-v0.2-ui15-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14366,7 +14369,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-sh5")
+            self.assertEqual(pending["tag"], "v0.2-ui15")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14376,7 +14379,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-sh5",
+            release = {"tag": "v0.2-ui15",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14398,7 +14401,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-sh5",
+            release = {"tag": "v0.2-ui15",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14414,7 +14417,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-sh5",
+            release = {"tag": "v0.2-ui15",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14432,7 +14435,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-sh5",
+            release = {"tag": "v0.2-ui15",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14452,12 +14455,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-sh5")
+            self.assertEqual(result["tag"], "v0.2-ui15")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-sh5",
+            self.assertIn("v0.2-ui15",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14500,7 +14503,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-sh5", "sha256": digest,
+                {"tag": "v0.2-ui15", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14519,7 +14522,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-sh5", "sha256": digest,
+                {"tag": "v0.2-ui15", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14544,7 +14547,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-sh5", "sha256": digest,
+                {"tag": "v0.2-ui15", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14570,7 +14573,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-sh5"}))
+                json.dumps({"tag": "v0.2-ui15"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14684,7 +14687,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-sh5", with_sha=True):
+    def _release(self, tag="v0.2-ui15", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14734,15 +14737,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-c4",
-                    "release": self._release(tag="v0.2-c4")}
+            return {"state": "current", "latest": "v0.2-sh5",
+                    "release": self._release(tag="v0.2-sh5")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-c4", self._infos[0][1])
+        self.assertIn("v0.2-sh5", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14762,8 +14765,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-c4",
-                    "release": self._release(tag="v0.2-c4")}
+            return {"state": "current", "latest": "v0.2-sh5",
+                    "release": self._release(tag="v0.2-sh5")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14792,14 +14795,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-sh5",
+            return {"state": "newer", "latest": "v0.2-ui15",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-sh5", self._questions[0][1])
+        self.assertIn("v0.2-ui15", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14810,7 +14813,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-sh5",
+            return {"state": "newer", "latest": "v0.2-ui15",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14918,7 +14921,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-sh5")
+            self.assertEqual(pending["tag"], "v0.2-ui15")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14930,7 +14933,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-c4",
+            return {"state": "current", "latest": "v0.2-sh5",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -23648,6 +23651,292 @@ class QtFilmLookTests(unittest.TestCase):
             self.assertLessEqual(window.width(), 1366)
             self.assertLessEqual(window.height(), 768)
             self.assertLessEqual(window.minimumSizeHint().width(), 900)
+        finally:
+            window.close(); self._pump(3)
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtQualityLabelTests(unittest.TestCase):
+    """SH5: the info row under the viewport names the current
+    ladder rung in the plan's exact plain words. Display only:
+    the label moves in the same call that changes the level,
+    pinned modes included, an export's temporary top level
+    never touches it, and nothing here touches the scene."""
+
+    LABELS = ("Shadows: Full", "Shadows: High", "Shadows: Half",
+              "Shadows: Off", "Shadows: Off, smaller picture",
+              "Shadows: Off, half-size picture")
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = (QtWidgets.QApplication.instance()
+                    or QtWidgets.QApplication([]))
+        from light_engine.window import MainWindow
+        cls.MainWindow = MainWindow
+
+    def _pump(self, n=6):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(n):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(15)
+
+    def _window(self, size=(900, 640), settings=None):
+        window = self.MainWindow(
+            scene=scene_mod.load_scene(str(EXAMPLE)),
+            settings=settings)
+        window.resize(*size); window.show(); self._pump()
+        return window
+
+    @staticmethod
+    def _clear_stats(window):
+        vp = window._viewport
+        vp._frame_times.clear()
+        vp._tuner_slow = vp._tuner_fast = vp._tuner_settle = 0
+        window._refresh_frame_stats()
+
+    def test_all_six_rungs_exact_words_no_scene_change(self):
+        from light_engine import viewport as viewport_mod
+        self.assertEqual(viewport_mod.QUALITY_LEVEL_LABELS,
+                         self.LABELS)
+        self.assertEqual(len(self.LABELS),
+                         len(viewport_mod.QUALITY_LEVELS))
+        window = self._window()
+        try:
+            vp = window._viewport
+            self.assertEqual(window._quality_label.text(),
+                             "Shadows: Full")
+            self.assertTrue(window._quality_label.isVisible())
+            before = copy.deepcopy(window.scene)
+            undo = len(window._undo_stack)
+            redo = len(window._redo_stack)
+            modified = window.isWindowModified()
+            fired = []
+            vp.quality_level_changed.connect(
+                lambda: fired.append(vp.quality_level))
+            # Every rung, both ways, read back with no event pump
+            # between the change and the words: the label moves
+            # with the level itself.
+            for level in (1, 2, 3, 4, 5, 4, 3, 2, 1, 0):
+                vp._set_quality_level(level)
+                self.assertEqual(vp.quality_level, level)
+                self.assertEqual(vp.quality_info()[0], level)
+                self.assertEqual(vp.quality_label(),
+                                 self.LABELS[level])
+                self.assertEqual(window._quality_label.text(),
+                                 self.LABELS[level], level)
+            self.assertEqual(fired,
+                             [1, 2, 3, 4, 5, 4, 3, 2, 1, 0])
+            # Standing still fires nothing and changes nothing.
+            vp._set_quality_level(0)
+            self.assertEqual(len(fired), 10)
+            self.assertEqual(window.scene, before)
+            self.assertEqual(len(window._undo_stack), undo)
+            self.assertEqual(len(window._redo_stack), redo)
+            self.assertEqual(window.isWindowModified(), modified)
+            print("SH5 rungs: " + " | ".join(self.LABELS))
+        finally:
+            window.close(); self._pump(3)
+
+    def test_tuner_step_shows_in_the_same_frame(self):
+        window = self._window()
+        try:
+            vp = window._viewport
+            self._clear_stats(window)
+            # Feed sustained slow samples one at a time through
+            # the real choke point and read the label after every
+            # single one: on the exact sample that steps the
+            # tuner, the words have already moved — within one
+            # frame, with no repaint in between.
+            stepped_at = None
+            for sample in range(1, 200):
+                vp._record_frame_time(60.0, True)
+                self.assertEqual(
+                    window._quality_label.text(),
+                    self.LABELS[vp.quality_level], sample)
+                if vp.quality_level == 1:
+                    stepped_at = sample
+                    break
+            self.assertIsNotNone(stepped_at)
+            self.assertEqual(window._quality_label.text(),
+                             "Shadows: High")
+            # The FPS readout is still there beside it.
+            self.assertFalse(window._frame_stats_label.isHidden())
+            self.assertEqual(window._frame_stats_label.text(),
+                             "17 fps · 60.0 ms")
+            # And back up: a fresh window of fast samples, read
+            # after every one the same way.
+            self._clear_stats(window)
+            back_at = None
+            for sample in range(1, 200):
+                vp._record_frame_time(10.0, True)
+                self.assertEqual(
+                    window._quality_label.text(),
+                    self.LABELS[vp.quality_level], sample)
+                if vp.quality_level == 0:
+                    back_at = sample
+                    break
+            self.assertIsNotNone(back_at)
+            self.assertEqual(window._quality_label.text(),
+                             "Shadows: Full")
+            print(f"SH5 tuner: down on slow sample {stepped_at}, "
+                  f"back up on fast sample {back_at}, label "
+                  "correct after every sample")
+        finally:
+            window.close(); self._pump(3)
+
+    def test_pinned_modes_restored_mode_and_export_return(self):
+        from PySide6 import QtCore, QtGui
+        window = self._window()
+        try:
+            vp = window._viewport
+            before = copy.deepcopy(window.scene)
+            undo = len(window._undo_stack)
+            # The existing pinned modes, through the window's
+            # own apply path: Draft is rung 4, Balanced 1,
+            # Final 0, and Auto hands the rung it stands on
+            # back to the tuner without moving it.
+            for mode, level in (("draft", 4), ("balanced", 1),
+                                ("final", 0), ("draft", 4),
+                                ("auto", 4)):
+                window._apply_quality_mode(mode)
+                self.assertEqual(vp.quality_level, level, mode)
+                self.assertEqual(window._quality_label.text(),
+                                 self.LABELS[level], mode)
+            # An export renders at the top level without moving
+            # the viewport: inside the override the effective
+            # level is 0, the viewport rung and its label stay
+            # at 4 (no flicker), nested holders included, and
+            # after it the label is the real rung, not stale.
+            with vp.full_quality():
+                self.assertEqual(vp.quality_info(), (0, 2048, 1.0))
+                self.assertEqual(vp.quality_level, 4)
+                self.assertEqual(window._quality_label.text(),
+                                 "Shadows: Off, smaller picture")
+                with vp.full_quality():
+                    self.assertEqual(window._quality_label.text(),
+                                     "Shadows: Off, smaller picture")
+            self.assertEqual(vp.quality_info()[0], 4)
+            self.assertEqual(window._quality_label.text(),
+                             "Shadows: Off, smaller picture")
+            # A real PNG export from rung 4 is pixel for pixel
+            # the top-level picture, and the label returns
+            # exactly as it stood.
+            with tempfile.TemporaryDirectory() as tmp:
+                low = os.path.join(tmp, "low.png")
+                self.assertTrue(window.render_frame_to(0, low))
+                self.assertEqual(window._quality_label.text(),
+                                 "Shadows: Off, smaller picture")
+                window._apply_quality_mode("final")
+                self.assertEqual(window._quality_label.text(),
+                                 "Shadows: Full")
+                top = os.path.join(tmp, "top.png")
+                self.assertTrue(window.render_frame_to(0, top))
+                a = QtGui.QImage(low).convertToFormat(
+                    QtGui.QImage.Format_RGBA8888)
+                b = QtGui.QImage(top).convertToFormat(
+                    QtGui.QImage.Format_RGBA8888)
+                self.assertEqual((a.width(), a.height()),
+                                 (b.width(), b.height()))
+                diff = sum(1 for y in range(a.height())
+                           for x in range(a.width())
+                           if a.pixel(x, y) != b.pixel(x, y))
+                self.assertEqual(diff, 0)
+                print(f"SH5 export: rung-4 PNG vs top-level PNG "
+                      f"{a.width()}x{a.height()}, {diff} pixels "
+                      "different")
+            self.assertEqual(window.scene, before)
+            self.assertEqual(len(window._undo_stack), undo)
+        finally:
+            window.close(); self._pump(3)
+        # A remembered pinned mode is named from the first
+        # paint of the next launch, not after a step.
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = QtCore.QSettings(
+                os.path.join(tmp, "settings.ini"),
+                QtCore.QSettings.IniFormat)
+            settings.setValue("quality/mode", "draft")
+            settings.sync()
+            again = self._window(settings=settings)
+            try:
+                self.assertEqual(again._viewport.quality_level, 4)
+                self.assertEqual(again._quality_label.text(),
+                                 "Shadows: Off, smaller picture")
+            finally:
+                again.close(); self._pump(3)
+
+    def test_gui_1366_and_smaller_fit_without_clipping(self):
+        window = self._window(size=(1366, 768))
+        try:
+            vp = window._viewport
+            self._clear_stats(window)
+            for _ in range(15):
+                vp._record_frame_time(40.0, False)
+            # The longest words on the ladder, the frame readout
+            # up, the tavern's real counts beside them.
+            vp._set_quality_level(5)
+            self.assertEqual(window._quality_label.text(),
+                             "Shadows: Off, half-size picture")
+            self.assertFalse(window._frame_stats_label.isHidden())
+            for size in ((1366, 768), (900, 600)):
+                window.resize(*size); self._pump()
+                self.assertEqual((window.width(), window.height()),
+                                 size)
+                tri = window._tri_label
+                label = window._quality_label
+                fps = window._frame_stats_label
+                pane = label.parentWidget()
+                for widget in (tri, label, fps):
+                    self.assertTrue(widget.isVisible(), size)
+                    self.assertGreaterEqual(widget.x(), 0)
+                    self.assertLessEqual(
+                        widget.x() + widget.width(), pane.width(),
+                        (size, widget.text()))
+                # One row, in order, nothing on top of anything.
+                self.assertEqual(tri.y(), label.y(), size)
+                self.assertEqual(label.y(), fps.y(), size)
+                self.assertLessEqual(tri.x() + tri.width(),
+                                     label.x(), size)
+                self.assertLessEqual(label.x() + label.width(),
+                                     fps.x(), size)
+                # The shadow words and the readout are never
+                # clipped; the counts wrap whole instead.
+                for widget in (label, fps):
+                    self.assertGreaterEqual(
+                        widget.width(),
+                        widget.fontMetrics().horizontalAdvance(
+                            widget.text()), (size, widget.text()))
+                self.assertGreaterEqual(
+                    tri.height(), tri.heightForWidth(tri.width()),
+                    size)
+                self.assertLessEqual(
+                    window.minimumSizeHint().width(), 900, size)
+                print(f"SH5 fit {size[0]}x{size[1]}: counts "
+                      f"{tri.width()}x{tri.height()}, shadow "
+                      f"{label.width()} px, readout {fps.width()} "
+                      f"px, centre {pane.width()} px, minimum "
+                      f"{window.minimumSizeHint().width()} px")
+            # The soft-budget warning has its own line now, so
+            # the heaviest row a narrow window can be handed
+            # still clips nothing.
+            window._budget_label.setText(
+                "Over the 100,000 soft budget. "
+                "Still fine, just heavier")
+            window._budget_label.setVisible(True)
+            self._pump()
+            self.assertEqual((window.width(), window.height()),
+                             (900, 600))
+            label = window._quality_label
+            self.assertGreater(
+                window._budget_label.y(), label.y())
+            self.assertGreaterEqual(
+                label.width(),
+                label.fontMetrics().horizontalAdvance(
+                    label.text()))
+            self.assertGreaterEqual(
+                window._budget_label.height(),
+                window._budget_label.heightForWidth(
+                    window._budget_label.width()))
         finally:
             window.close(); self._pump(3)
 
