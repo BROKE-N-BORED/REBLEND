@@ -41,6 +41,7 @@ from light_engine import style as style_mod  # noqa: E402
 from light_engine import texture_cache as texture_cache_mod  # noqa: E402
 from light_engine import texture_io  # noqa: E402
 from light_engine import textures  # noqa: E402
+from light_engine import thumbnails as thumbnails_mod  # noqa: E402
 from light_engine import updater as updater_mod  # noqa: E402
 from light_engine import video as video_mod  # noqa: E402
 
@@ -85,6 +86,10 @@ SAMPLE_GLB = _sample_glb_path()
 # import instead of skipping.
 QT_TESTS = (os.environ.get("LIGHT_ENGINE_QT_TESTS") == "1"
             and importlib.util.find_spec("PySide6") is not None)
+# P1: the headless thumbnail tests need only QImage (no widgets,
+# no display), so they run wherever PySide6 is importable and
+# skip cleanly on a bare system python, like the Qt classes do.
+HAVE_QTGUI = importlib.util.find_spec("PySide6") is not None
 HAVE_FFMPEG = bool(video_mod.find_ffmpeg())
 
 
@@ -14126,17 +14131,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-p1", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-p2", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-p1-RELEASE.zip",
+            "name": "REBLEND-v0.2-p2-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-p1-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-p2-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14150,7 +14155,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-p1", with_sha=True):
+    def _release(self, tag="v0.2-p2", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14178,13 +14183,13 @@ class UpdaterTests(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as archive:
             archive.writestr("main.py", replace_main)
             archive.writestr("light_engine/__init__.py",
-                             "__version__ = \"0.2-ao\"\n")
+                             "__version__ = \"0.2-p1\"\n")
             archive.writestr("newfile.txt", "new\n")
             for name, data in (extra or {}).items():
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-p1"):
+    def _stage(self, tmp, app=None, tag="v0.2-p2"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14208,27 +14213,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-ao, so the updater
+        # Pinned: this tree ships as v0.2-p1, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-ao")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-p1")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-ao")
+        payload = _release_payload(tag="v0.2-p1")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-ao")
+        self.assertEqual(result["latest"], "v0.2-p1")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-p1")).encode()}))
+                    _release_payload(tag="v0.2-p2")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-p1")
+        self.assertEqual(result["latest"], "v0.2-p2")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14379,7 +14384,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-p1")
+            self.assertEqual(pending["tag"], "v0.2-p2")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14465,12 +14470,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-p1")
+            self.assertEqual(result["tag"], "v0.2-p2")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-p1",
+            self.assertIn("v0.2-p2",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14697,7 +14702,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-p1", with_sha=True):
+    def _release(self, tag="v0.2-p2", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14747,15 +14752,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-ao",
-                    "release": self._release(tag="v0.2-ao")}
+            return {"state": "current", "latest": "v0.2-p1",
+                    "release": self._release(tag="v0.2-p1")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-ao", self._infos[0][1])
+        self.assertIn("v0.2-p1", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14775,8 +14780,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-ao",
-                    "release": self._release(tag="v0.2-ao")}
+            return {"state": "current", "latest": "v0.2-p1",
+                    "release": self._release(tag="v0.2-p1")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14805,14 +14810,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-p1",
+            return {"state": "newer", "latest": "v0.2-p2",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-p1", self._questions[0][1])
+        self.assertIn("v0.2-p2", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14823,7 +14828,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-p1",
+            return {"state": "newer", "latest": "v0.2-p2",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14931,7 +14936,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-p1")
+            self.assertEqual(pending["tag"], "v0.2-p2")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14943,7 +14948,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-ao",
+            return {"state": "current", "latest": "v0.2-p1",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -24627,6 +24632,510 @@ class QtContactShadowTests(unittest.TestCase):
                   "in the window's tavern")
         finally:
             window.close(); self._pump(3)
+
+
+@unittest.skipUnless(HAVE_QTGUI, "thumbnail tests need PySide6")
+class ThumbnailTests(unittest.TestCase):
+    """P1 (headless half): the pictures themselves — each style's
+    picture IS its pattern in its promised colour, every picture
+    differs from every other, the layout maths is the shader's,
+    and the bank is lazy, content-keyed, disk-cached, and
+    clearable. QImage only: no widgets, no display."""
+
+    def _samples(self, img, step=2):
+        return [img.pixelColor(x, y).getRgb()[:3]
+                for y in range(0, img.height(), step)
+                for x in range(0, img.width(), step)]
+
+    def _mean_abs_diff(self, a, b):
+        pa, pb = self._samples(a), self._samples(b)
+        return sum(abs(p[0] - q[0]) + abs(p[1] - q[1])
+                   + abs(p[2] - q[2])
+                   for p, q in zip(pa, pb)) / len(pa) / 3.0
+
+    def test_layout_sample_ports_the_shader(self):
+        ls = thumbnails_mod.layout_sample
+        # Modes 0 and 6 pass the point through as tile coords.
+        self.assertEqual(ls(37.0, 42.0, 0, 12.0, 90.0),
+                         (0.37, 0.42, 1.0))
+        self.assertEqual(ls(37.0, 42.0, 6, 12.0, 90.0),
+                         (0.37, 0.42, 1.0))
+        # Slabs: a slab's middle has no joint (gap 1.0); its edge
+        # is mostly joint (gap near the 0.45 floor).
+        self.assertEqual(ls(30.0, 30.0, 5, 60.0, 60.0)[2], 1.0)
+        self.assertLess(ls(0.1, 30.0, 5, 60.0, 60.0)[2], 0.6)
+        # Boards: the middle of a board is joint-free; the row
+        # boundary is a joint on both sides.
+        self.assertEqual(ls(45.0, 6.0, 1, 12.0, 90.0)[2], 1.0)
+        self.assertLess(ls(45.0, 11.95, 1, 12.0, 90.0)[2], 0.9)
+        # Herringbone: every point of a dense grid lands in a
+        # piece (the staircase never falls back), with the gap
+        # inside the shader's own range.
+        for gx in range(0, 200, 7):
+            for gy in range(0, 200, 7):
+                u, v, gap = ls(float(gx), float(gy), 4, 9.0, 54.0)
+                self.assertTrue(0.45 <= gap <= 1.0, (gx, gy, gap))
+                self.assertTrue(math.isfinite(u) and math.isfinite(v))
+
+    def test_every_style_picture_is_its_real_pattern(self):
+        # The picture equals the style's own pattern grid times
+        # its promised colour, sampled — not a dot, not a guess.
+        for key, entry in textures.STYLES.items():
+            img = thumbnails_mod.bake_style_image(key)
+            self.assertFalse(img.isNull(), key)
+            self.assertEqual((img.width(), img.height()), (96, 96))
+            grid = textures.pattern_grid(key, 96)
+            base = tuple(int(entry["base_color"][i:i + 2], 16)
+                         for i in (1, 3, 5))
+            for y in range(0, 96, 5):
+                for x in range(0, 96, 5):
+                    want = tuple(
+                        int(max(0.0, min(1.0,
+                                         c / 255.0 * grid[y][x]))
+                            * 255)
+                        for c in base)
+                    got = img.pixelColor(x, y).getRgb()[:3]
+                    for channel in range(3):
+                        self.assertLessEqual(
+                            abs(got[channel] - want[channel]), 1,
+                            (key, x, y, channel, got, want))
+
+    def test_every_style_picture_differs_from_every_other(self):
+        imgs = {key: thumbnails_mod.bake_style_image(key)
+                for key in textures.STYLES}
+        keys = sorted(imgs)
+        for i, a in enumerate(keys):
+            # A real pattern has relief: its luminance varies. A
+            # flat dot's would not vary at all.
+            lums = [0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
+                    for p in self._samples(imgs[a])]
+            mean = sum(lums) / len(lums)
+            std = math.sqrt(
+                sum((v - mean) ** 2 for v in lums) / len(lums))
+            self.assertGreater(std, 1.0, a)
+            for b in keys[i + 1:]:
+                # Measured minimum over all pairs is 8.2 per
+                # channel (brushed vs galvanised metal, two
+                # genuinely near silvery patterns); the pin sits
+                # at half that.
+                self.assertGreater(
+                    self._mean_abs_diff(imgs[a], imgs[b]), 4.0,
+                    (a, b))
+
+    def test_layout_pictures_differ_from_each_other(self):
+        # One style, its six layouts: every pair differs
+        # (measured minimum 4.26 per channel for wood).
+        names = textures.layouts_for_style("wood_cathedral")
+        imgs = {k: thumbnails_mod.bake_style_image(
+            "wood_cathedral", layout=k) for k in names}
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                self.assertGreater(
+                    self._mean_abs_diff(imgs[a], imgs[b]), 1.5,
+                    (a, b))
+        # And brick's bonds, which live in the bake (measured
+        # minimum 2.94 per channel).
+        names = textures.layouts_for_style("brick_stretcher")
+        imgs = {k: thumbnails_mod.bake_style_image(
+            "brick_stretcher", layout=k) for k in names}
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                self.assertGreater(
+                    self._mean_abs_diff(imgs[a], imgs[b]), 1.5,
+                    (a, b))
+
+    def test_none_and_flat_are_the_colour_itself(self):
+        img = thumbnails_mod.bake_style_image(
+            "none", base_color="#336699")
+        self.assertEqual(img.pixelColor(0, 0).getRgb()[:3],
+                         (0x33, 0x66, 0x99))
+        self.assertEqual(img.pixelColor(95, 95).getRgb()[:3],
+                         (0x33, 0x66, 0x99))
+        flat = thumbnails_mod.flat_image("#9a4a32")
+        self.assertEqual(flat.pixelColor(40, 40).getRgb()[:3],
+                         (0x9a, 0x4a, 0x32))
+
+    def test_checker_is_the_viewports_own(self):
+        img = thumbnails_mod.checker_image()
+        self.assertEqual(img.pixelColor(0, 0).getRgb()[:3],
+                         (255, 0, 255))
+        self.assertEqual(img.pixelColor(8, 0).getRgb()[:3],
+                         (0, 0, 0))
+        self.assertEqual(img.pixelColor(8, 8).getRgb()[:3],
+                         (255, 0, 255))
+
+    def test_cache_keys_are_content_keys(self):
+        base = thumbnails_mod.style_cache_key("wood_cathedral")
+        self.assertEqual(
+            base, thumbnails_mod.style_cache_key("wood_cathedral"))
+        self.assertNotEqual(
+            base, thumbnails_mod.style_cache_key(
+                "wood_cathedral", layout="boards"))
+        self.assertNotEqual(
+            base, thumbnails_mod.style_cache_key(
+                "wood_cathedral", params={"rings": 20.0}))
+        self.assertNotEqual(
+            base, thumbnails_mod.style_cache_key("wood_knotty_pine"))
+
+    def test_bank_is_lazy_then_disk_cached_then_clearable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bank = thumbnails_mod.ThumbnailBank(lambda: tmp)
+            # Lazy: asking queues, it does not bake.
+            self.assertIsNone(bank.style_image("stone_granite"))
+            self.assertEqual(bank.pending_count(), 1)
+            self.assertEqual(bank.stats["bakes"], 0)
+            # Asking twice queues once.
+            self.assertIsNone(bank.style_image("stone_granite"))
+            self.assertEqual(bank.pending_count(), 1)
+            self.assertEqual(bank.pump(1), 1)
+            img = bank.style_image("stone_granite")
+            self.assertIsNotNone(img)
+            self.assertEqual(bank.stats["bakes"], 1)
+            stats = bank.cache_stats()
+            self.assertEqual(stats["disk_files"], 1)
+            self.assertGreater(stats["disk_bytes"], 0)
+            # A fresh bank over the same folder reads the disk,
+            # no bake: the warm path.
+            warm = thumbnails_mod.ThumbnailBank(lambda: tmp)
+            img2 = warm.style_image("stone_granite")
+            self.assertIsNotNone(img2)
+            self.assertEqual(warm.stats["disk_hits"], 1)
+            self.assertEqual(warm.stats["bakes"], 0)
+            self.assertEqual(self._samples(img), self._samples(img2))
+            # A different knob set is a different picture and a
+            # second cache file — content keys, no stale entry.
+            self.assertIsNone(warm.style_image(
+                "stone_granite", params={"speckle": 0.4}))
+            warm.pump_all()
+            self.assertEqual(warm.cache_stats()["disk_files"], 2)
+            # Clear removes the program's copies, nothing else.
+            removed = texture_cache_mod.clear_cache(tmp)
+            self.assertEqual(removed["removed_files"], 2)
+            self.assertEqual(
+                thumbnails_mod.ThumbnailBank(
+                    lambda: tmp).cache_stats()["disk_files"], 0)
+
+    def test_bank_map_pictures(self):
+        from PySide6.QtGui import QColor, QImage
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "swatch.png")
+            img = QImage(24, 24, QImage.Format_RGBA8888)
+            img.fill(QColor(30, 160, 90, 255))
+            self.assertTrue(img.save(path))
+            bank = thumbnails_mod.ThumbnailBank(lambda: tmp)
+            self.assertIsNone(bank.map_image(path))
+            bank.pump_all()
+            thumb = bank.map_image(path)
+            self.assertIsNotNone(thumb)
+            self.assertEqual(thumb.pixelColor(5, 5).getRgb()[:3],
+                             (30, 160, 90))
+            # A missing file: no picture, no queue, no crash —
+            # the caller shows the checker.
+            missing = os.path.join(tmp, "gone.png")
+            self.assertIsNone(bank.map_image(missing))
+            self.assertTrue(bank.map_unreadable(missing))
+            self.assertEqual(bank.pending_count(), 0)
+            # A file that is not a picture bakes as the checker:
+            # those bytes are a broken picture, honestly shown.
+            bogus = os.path.join(tmp, "bogus.png")
+            Path(bogus).write_bytes(b"this is not a png")
+            self.assertIsNone(bank.map_image(bogus))
+            bank.pump_all()
+            thumb = bank.map_image(bogus)
+            self.assertIsNotNone(thumb)
+            colours = {thumb.pixelColor(x, y).getRgb()[:3]
+                       for x in (2, 20, 40) for y in (2, 20, 40)}
+            self.assertIn((255, 0, 255), colours)
+            self.assertIn((0, 0, 0), colours)
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtThumbnailTests(unittest.TestCase):
+    """P1 (GUI half): materials by picture in the real wheel —
+    picture keys on the slices, pictures that fill in and are
+    all different, three materials picked by picture with undo,
+    redo, save and reload agreeing, the large named preview on
+    hover, layout pictures of the current material, the maps
+    dialog's own pictures and checker, and a scene the wheel's
+    opening never touches."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = QtWidgets.QApplication.instance()
+        if cls._app is None:
+            cls._app = QtWidgets.QApplication([])
+        from light_engine import window as window_mod
+        cls.MainWindow = window_mod.MainWindow
+
+    def _pump(self, rounds=10):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(rounds):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(50)
+
+    def _show(self, window):
+        window.resize(1280, 800)
+        window.show()
+        self._pump()
+
+    def _open_tavern_mug(self):
+        scene = scene_mod.load_scene(str(EXAMPLE))
+        window = self.MainWindow(scene=scene)
+        self._show(window)
+        window._select("mug")
+        return window
+
+    def _material(self, window):
+        return scene_mod.find_object(window.scene, "mug")["material"]
+
+    def _open_wheel(self, window):
+        window._open_wheel()
+        self._pump()
+        return window._wheel
+
+    def _click_slice(self, window, page, key):
+        from PySide6 import QtCore, QtTest
+        wheel = window._wheel
+        wheel.set_page(page)
+        window._sync_wheel()
+        self._pump()
+        slices = window._wheel_slices(page)
+        index = next(i for i, s in enumerate(slices)
+                     if s.key == key)
+        QtTest.QTest.mouseClick(
+            wheel.canvas, QtCore.Qt.LeftButton,
+            pos=wheel.canvas.slice_point("outer", index))
+        self._pump()
+
+    def _hover_slice(self, window, page, key):
+        """Hover a wheel slice for real (the C19 pattern: off to
+        the centre first, then onto the slice, retrying until the
+        canvas believes it)."""
+        from PySide6 import QtTest
+        wheel = window._wheel
+        wheel.set_page(page)
+        window._sync_wheel()
+        self._pump(rounds=2)
+        slices = window._wheel_slices(page)
+        index = next(i for i, s in enumerate(slices)
+                     if s.key == key)
+        point = wheel.canvas.slice_point("outer", index)
+        QtTest.QTest.mouseMove(wheel.canvas,
+                               wheel.canvas.rect().center())
+        self._pump(rounds=2)
+        for _ in range(10):
+            QtTest.QTest.mouseMove(wheel.canvas, point)
+            self._pump(rounds=2)
+            if wheel.preview.isVisible():
+                return True
+        return wheel.preview.isVisible()
+
+    def test_style_slices_carry_picture_keys(self):
+        window = self._open_tavern_mug()
+        self._open_wheel(window)
+        slices = window._wheel_slices("style")
+        self.assertEqual(len(slices), 21)
+        for slice_ in slices:
+            self.assertIsNotNone(slice_.thumb, slice_.key)
+        by_key = {s.key: s for s in slices}
+        self.assertEqual(by_key["none"].thumb[0], "flat")
+        self.assertEqual(by_key["stone_granite"].thumb,
+                         ("style", "stone_granite"))
+        window.close()
+
+    def test_pictures_fill_in_and_are_all_different(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            window = self._open_tavern_mug()
+            window._viewport._texture_cache_dir = tmp
+            self._open_wheel(window)
+            window._wheel.set_page("style")
+            window._sync_wheel()
+            bank = window._thumbnail_bank()
+            # Asking queues a picture, it does not bake on the
+            # spot: the wheel opened without waiting on 21 bakes.
+            # (The headless bank tests pin the laziness itself.)
+            window._thumb_image(("style", "stone_granite"))
+            self.assertGreater(bank.pending_count(), 0)
+            # Queue the whole page the way the canvas's paints
+            # do, then let the bank bake it dry.
+            for slice_ in window._wheel_slices("style"):
+                window._thumb_image(slice_.thumb)
+            bank.pump_all()
+            self._pump()
+            seen = {}
+            for slice_ in window._wheel_slices("style"):
+                img = window._thumb_image(slice_.thumb)
+                self.assertIsNotNone(img, slice_.key)
+                seen[slice_.key] = bytes(img.constBits())
+            self.assertEqual(len(set(seen.values())), 21)
+            stats = bank.cache_stats()
+            self.assertGreaterEqual(stats["disk_files"], 20)
+            self.assertGreater(stats["disk_bytes"], 0)
+            window.close()
+
+    def test_pick_three_materials_by_picture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            window = self._open_tavern_mug()
+            window._viewport._texture_cache_dir = tmp
+            self._open_wheel(window)
+            window._thumbnail_bank().pump_all()
+            for key in ("stone_granite", "brick_stretcher",
+                        "fabric_leather"):
+                depth = len(window._undo_stack)
+                self._click_slice(window, "style", key)
+                mat = self._material(window)
+                self.assertEqual(mat["style"], key)
+                self.assertEqual(mat["texture"], key)
+                self.assertEqual(len(window._undo_stack),
+                                 depth + 1, key)
+            # Undo walks back through the picks; redo returns.
+            window.undo()
+            self.assertEqual(self._material(window)["style"],
+                             "brick_stretcher")
+            window.undo()
+            self.assertEqual(self._material(window)["style"],
+                             "stone_granite")
+            window.redo()
+            window.redo()
+            self.assertEqual(self._material(window)["style"],
+                             "fabric_leather")
+            # Save and reload: the picked material is what loads.
+            path = os.path.join(tmp, "scene.json")
+            self.assertEqual(window._write_scene(path), [])
+            loaded = scene_mod.load_scene(path)
+            mat = scene_mod.find_object(loaded, "mug")["material"]
+            self.assertEqual(mat["style"], "fabric_leather")
+            self.assertEqual(mat["texture"], "fabric_leather")
+            window.close()
+
+    def test_hover_shows_large_preview_and_previews_object(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            window = self._open_tavern_mug()
+            window._viewport._texture_cache_dir = tmp
+            self._open_wheel(window)
+            window._wheel.set_page("style")
+            window._sync_wheel()
+            for slice_ in window._wheel_slices("style"):
+                window._thumb_image(slice_.thumb)
+            window._thumbnail_bank().pump_all()
+            self._pump()
+            self.assertTrue(
+                self._hover_slice(window, "style", "stone_granite"))
+            preview = window._wheel.preview
+            label, has_picture = preview.content()
+            self.assertEqual(label, "Granite")
+            self.assertTrue(has_picture)
+            # The object itself previews the hovered style, and
+            # the stored material never moved.
+            self.assertIsNotNone(window._viewport._material_preview)
+            self.assertEqual(
+                window._viewport._material_preview[1]["style"],
+                "stone_granite")
+            self.assertNotEqual(
+                self._material(window).get("style"),
+                "stone_granite")
+            window.close()
+
+    def test_layout_pictures_and_pick_by_picture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            window = self._open_tavern_mug()
+            window._viewport._texture_cache_dir = tmp
+            self._open_wheel(window)
+            self._click_slice(window, "style", "wood_cathedral")
+            slices = window._wheel_slices("layout")
+            self.assertEqual(
+                [s.key for s in slices],
+                textures.layouts_for_style("wood_cathedral"))
+            for slice_ in slices:
+                self.assertIsNotNone(slice_.thumb, slice_.key)
+                self.assertEqual(slice_.thumb[0], "layout")
+                self.assertEqual(slice_.thumb[1], "wood_cathedral")
+            bank = window._thumbnail_bank()
+            for slice_ in slices:
+                window._thumb_image(slice_.thumb)
+            bank.pump_all()
+            pics = {}
+            for slice_ in slices:
+                img = window._thumb_image(slice_.thumb)
+                self.assertIsNotNone(img, slice_.key)
+                pics[slice_.key] = bytes(img.constBits())
+            self.assertEqual(len(set(pics.values())), len(slices))
+            depth = len(window._undo_stack)
+            self._click_slice(window, "layout", "herringbone")
+            self.assertEqual(self._material(window)["layout"],
+                             "herringbone")
+            self.assertEqual(len(window._undo_stack), depth + 1)
+            window.close()
+
+    def test_image_maps_dialog_pictures_and_checker(self):
+        from PySide6.QtGui import QColor, QImage
+        with tempfile.TemporaryDirectory() as tmp:
+            window = self._open_tavern_mug()
+            window._viewport._texture_cache_dir = tmp
+            path = os.path.join(tmp, "swatch.png")
+            img = QImage(24, 24, QImage.Format_RGBA8888)
+            img.fill(QColor(30, 160, 90, 255))
+            self.assertTrue(img.save(path))
+            self.assertTrue(
+                window._set_material_map("base_color", path))
+            dialog = window._build_image_maps_dialog()
+            window._thumbnail_bank().pump_all()
+            window._refresh_image_maps_dialog()
+            thumb = window._image_maps_thumb_labels["base_color"]
+            pixmap = thumb.pixmap()
+            self.assertFalse(pixmap.isNull())
+            centre = pixmap.toImage().pixelColor(
+                pixmap.width() // 2, pixmap.height() // 2)
+            self.assertEqual(centre.getRgb()[:3], (30, 160, 90))
+            # The file vanishes (a scene moved without its
+            # assets): the row shows the checker, not a crash
+            # and not the old picture.
+            mat = self._material(window)
+            mat["maps"]["base_color"] = os.path.join(
+                tmp, "gone.png")
+            window._refresh_image_maps_dialog()
+            pixmap = thumb.pixmap()
+            self.assertFalse(pixmap.isNull())
+            image = pixmap.toImage()
+            colours = {image.pixelColor(x, y).getRgb()[:3]
+                       for x in range(0, image.width(), 4)
+                       for y in range(0, image.height(), 4)}
+            self.assertIn((255, 0, 255), colours)
+            self.assertIn((0, 0, 0), colours)
+            self.assertIn("magenta checker", thumb.toolTip())
+            # And an empty row shows an empty frame.
+            window._clear_material_map("base_color")
+            window._refresh_image_maps_dialog()
+            self.assertTrue(thumb.pixmap().isNull())
+            dialog.close()
+            window.close()
+
+    def test_wheel_open_pump_close_changes_no_scene_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            window = self._open_tavern_mug()
+            window._viewport._texture_cache_dir = tmp
+            before = copy.deepcopy(window.scene)
+            undo = len(window._undo_stack)
+            modified = window.isWindowModified()
+            self._open_wheel(window)
+            window._thumbnail_bank().pump_all()
+            self._pump()
+            # The Layout page under a plain-colour material
+            # (the mug starts as one): its one slice's picture
+            # is the flat colour, and building it must not
+            # raise or change anything either.
+            window._wheel.set_page("layout")
+            window._sync_wheel()
+            layout_slices = window._wheel_slices("layout")
+            self.assertEqual(len(layout_slices), 1)
+            self.assertIsNotNone(
+                window._thumb_image(layout_slices[0].thumb))
+            window._close_wheel()
+            self.assertEqual(window.scene, before)
+            self.assertEqual(len(window._undo_stack), undo)
+            self.assertEqual(window.isWindowModified(), modified)
+            window.close()
 
 
 if __name__ == "__main__":

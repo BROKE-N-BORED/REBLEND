@@ -147,7 +147,16 @@ given, the example tabletop scene opens.
   the page's content on the outer ring — the Style page holds all
   20 procedural styles at once (wood, stone and marble, brick and
   concrete, metal, fabric and leather, ground), each named in
-  plain words. Each style shows its own knobs on the Detail page
+  plain words. Every style and layout slice shows a real picture
+  of itself — the style's own pattern in its own colours, baked
+  from the same numbers the object renders with, layouts drawn
+  the way the shader arranges them — and hovering or focusing a
+  slice shows a larger named preview beside the wheel while the
+  object itself previews as before. The pictures bake lazily in
+  the background into the shared texture cache (its size is
+  measured in the Image maps dialog and clears from there), so
+  the wheel opens at once and a warm cache shows every picture
+  immediately. Each style shows its own knobs on the Detail page
   — ring spacing and grain strength for wood, brick length and
   mortar width for brick, vein spacing for marble — and a knob
   change re-renders live (the texture re-bakes once, a short
@@ -176,7 +185,10 @@ given, the example tabletop scene opens.
   away, with the dialog left open so the object can be orbited while
   the maps are checked. Nothing is picked by default, a row left
   empty keeps the material as it was, and a material with no image
-  maps renders exactly as before. A base colour map replaces the
+  maps renders exactly as before. Each row shows a small picture
+  of the file picked; a file that has gone missing shows a
+  magenta-and-black checker — the same stand-in the viewport
+  uses — never a made-up picture. A base colour map replaces the
   flat colour and the procedural style while it is present.
   Roughness and metalness maps multiply their numbers, so picking
   one of those two sets its number to 1.0 in the same undo step,

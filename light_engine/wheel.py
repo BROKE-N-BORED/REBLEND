@@ -21,6 +21,17 @@ Layout, top to bottom:
     maps button is the base app's own, so it sits beside the
     pack slot, never in it: the slot stays empty with no pack.
 
+P1 (Materials by picture): a slice can carry a picture key
+(`thumb`). The window hands the wheel a thumbnail provider — a
+callable that returns the picture for a key, or None while the
+picture is still being made — and the canvas paints the real
+picture in the slice instead of the flat colour dot. The hovered
+or keyboard-focused slice also gets a large named preview in the
+canvas's top-left corner, big enough to judge the pattern by,
+whenever the canvas is big enough to hold it clear of the rings.
+The wheel still owns no material knowledge: a key is opaque to
+it, exactly like a payload.
+
 There is NO slice cap anywhere (the caps rule): the Style page
 holds all 20 styles plus None on one ring. A click picks; arrows
 navigate the ring; Enter activates; Esc or a click outside closes.
@@ -76,11 +87,17 @@ class WheelSlice:
     short readout shown under the label (a knob's value, or On/Off).
     checked draws the accent dot (the current style, layout, preset
     or quality mode). enabled False paints the slice muted and
-    ignores clicks — used when nothing is selected.
+    ignores clicks — used when nothing is selected. thumb is an
+    opaque picture key (P1): when the wheel has a thumbnail
+    provider and it returns a picture for the key, the canvas
+    paints the picture in place of the swatch dot, and the large
+    preview shows it too. The swatch stays as the stand-in while
+    the picture is still being made.
     """
 
     def __init__(self, key, label, kind="pick", swatch=None, value=None,
-                 checked=False, enabled=True, help_key=None, payload=None):
+                 checked=False, enabled=True, help_key=None, payload=None,
+                 thumb=None):
         self.key = key
         self.label = label
         self.kind = kind
@@ -90,6 +107,7 @@ class WheelSlice:
         self.enabled = enabled
         self.help_key = help_key
         self.payload = payload or {}
+        self.thumb = thumb
 
 
 class WheelCanvas(QtWidgets.QWidget):
@@ -118,6 +136,26 @@ class WheelCanvas(QtWidgets.QWidget):
         self._pressed = None  # (ring, index) or None
         self._centre_widget = None
         self._centre_label = None
+        # P1: the thumbnail provider, a callable taking a slice's
+        # thumb key and returning a QImage or None (still being
+        # made). Set by the Wheel; None means dots, as before.
+        self._thumb_provider = None
+
+    def set_thumbnail_provider(self, provider):
+        self._thumb_provider = provider
+        self.update()
+
+    def thumbnail_for(self, slice_):
+        """The picture for one slice, or None: no key, no
+        provider, or the picture is still being made (the caller
+        falls back to the swatch). A provider that fails must
+        never break a paint, so its errors read as no picture."""
+        if slice_.thumb is None or self._thumb_provider is None:
+            return None
+        try:
+            return self._thumb_provider(slice_.thumb)
+        except Exception:
+            return None
 
     # -- model ---------------------------------------------------
 
@@ -262,10 +300,19 @@ class WheelCanvas(QtWidgets.QWidget):
         painter.setBrush(QtGui.QColor(SURFACE))
         painter.drawEllipse(QtCore.QPointF(cx, cy), outer, outer)
 
-        # Outer ring slices.
+        # Outer ring slices, painted in two passes: every wedge
+        # fill and picture first, then every name. A name centred
+        # on its chord can reach the wedge's edge, and the next
+        # wedge's fill used to paint over its last letter; names
+        # painted last stay whole.
         slices = self._slices
         if slices:
             step = 360.0 / len(slices)
+            font = painter.font()
+            font.setPointSize(8)
+            painter.setFont(font)
+            metrics = QtGui.QFontMetrics(font)
+            laid_out = []
             for i, s in enumerate(slices):
                 a0 = i * step - step / 2.0 + 1.0
                 a1 = i * step + step / 2.0 - 1.0
@@ -278,20 +325,38 @@ class WheelCanvas(QtWidgets.QWidget):
                 painter.setPen(QtGui.QColor(MUTED) if hovered
                                else QtGui.QColor(RAISED))
                 painter.drawPath(path)
-                # Label + swatch/value, centred on the slice.
                 mid = i * step
                 rad = math.radians(mid)
                 r_mid = (inner + outer) / 2.0
-                text_color = QtGui.QColor(TEXT)
-                if not s.enabled:
-                    text_color.setAlpha(90)
-                painter.setPen(text_color)
-                font = painter.font()
-                font.setPointSize(8)
-                painter.setFont(font)
-                metrics = QtGui.QFontMetrics(font)
                 chord = 2 * r_mid * math.sin(math.radians(step / 2.0))
-                if s.swatch is not None:
+                image = self.thumbnail_for(s)
+                if image is not None:
+                    # P1: the real picture, clipped to the wedge
+                    # so it can never bleed onto a neighbour. The
+                    # box is as big as the wedge honestly holds —
+                    # the chord across, most of the ring's depth,
+                    # and never more than 46 px, so a page with
+                    # few slices keeps the same picture size as a
+                    # full one. The label sits below it, toward
+                    # the rim.
+                    box = min(chord * 0.94, (outer - inner) * 0.62,
+                              46.0)
+                    img_r = inner + (outer - inner) * 0.36
+                    img_x = cx + img_r * math.sin(rad)
+                    img_y = cy - img_r * math.cos(rad)
+                    painter.save()
+                    painter.setClipPath(path)
+                    painter.drawImage(
+                        QtCore.QRectF(img_x - box / 2.0,
+                                      img_y - box / 2.0, box, box),
+                        image)
+                    painter.restore()
+                    painter.setPen(QtGui.QColor(MUTED) if hovered
+                                   else QtGui.QColor(RAISED))
+                    painter.setBrush(QtCore.Qt.NoBrush)
+                    painter.drawPath(path)
+                    label_r = inner + (outer - inner) * 0.80
+                elif s.swatch is not None:
                     dot_x = cx + r_mid * math.sin(rad)
                     dot_y = cy - r_mid * math.cos(rad) - 8
                     painter.setBrush(QtGui.QColor(s.swatch))
@@ -300,14 +365,45 @@ class WheelCanvas(QtWidgets.QWidget):
                     label_r = r_mid + 12
                 else:
                     label_r = r_mid - 6
-                label = metrics.elidedText(s.label, QtCore.Qt.ElideRight,
-                                           int(max(20, chord - 6)))
+                laid_out.append((s, rad, chord, label_r, image))
+            for s, rad, chord, label_r, image in laid_out:
+                text_color = QtGui.QColor(TEXT)
+                if not s.enabled:
+                    text_color.setAlpha(90)
                 lx = cx + label_r * math.sin(rad)
                 ly = cy - label_r * math.cos(rad)
-                text_rect = QtCore.QRectF(lx - chord / 2.0, ly - 8,
-                                          chord, 16)
                 painter.setPen(text_color)
-                painter.drawText(text_rect, QtCore.Qt.AlignCenter, label)
+                if image is not None and s.value is None:
+                    # P1: a picture slice's name wraps onto two
+                    # lines instead of eliding — "Cathedral oak"
+                    # reads whole in the chord a full ring
+                    # allows, at a slightly smaller size. A name
+                    # is the slice's identity; half of it is not
+                    # a name.
+                    wrap_font = painter.font()
+                    wrap_font.setPointSizeF(7.5)
+                    painter.setFont(wrap_font)
+                    # A few pixels wider than the chord: names
+                    # paint last, over flat wedge fill, and the
+                    # longest single word ("Weathered") needs
+                    # the room or its last letter clips.
+                    text_rect = QtCore.QRectF(
+                        lx - (chord + 10) / 2.0, ly - 12,
+                        chord + 10, 25)
+                    painter.drawText(
+                        text_rect,
+                        QtCore.Qt.AlignCenter
+                        | QtCore.Qt.TextWordWrap,
+                        s.label)
+                    painter.setFont(font)
+                else:
+                    label = metrics.elidedText(
+                        s.label, QtCore.Qt.ElideRight,
+                        int(max(20, chord - 6)))
+                    text_rect = QtCore.QRectF(lx - chord / 2.0,
+                                              ly - 8, chord, 16)
+                    painter.drawText(text_rect,
+                                     QtCore.Qt.AlignCenter, label)
                 if s.value is not None:
                     value = metrics.elidedText(
                         s.value, QtCore.Qt.ElideRight, int(max(20, chord - 6)))
@@ -459,6 +555,75 @@ class WheelCanvas(QtWidgets.QWidget):
         super().keyPressEvent(event)
 
 
+class SlicePreview(QtWidgets.QWidget):
+    """The large named preview (P1): the hovered slice's picture
+    at a size a pattern can actually be judged at, with its name
+    under it, floating in the canvas's top-left corner — the
+    corner the rings never reach at the sizes this is shown at.
+    It is a child of the canvas, positioned by the Wheel, and it
+    never takes the mouse: the ring underneath keeps every hover
+    and click. With no picture yet it shows the slice's swatch
+    colour; with neither, it stays hidden."""
+
+    WIDTH = 124
+    HEIGHT = 150
+    IMAGE_BOX = 104
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(self.WIDTH, self.HEIGHT)
+        self.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents,
+                          True)
+        self._image = None
+        self._label = ""
+        self._swatch = None
+        self.hide()
+
+    def set_content(self, image, label, swatch):
+        self._image = image
+        self._label = label
+        self._swatch = swatch
+        self.update()
+
+    def content(self):
+        """(label, has picture) — the test hook."""
+        return (self._label, self._image is not None)
+
+    def paintEvent(self, _event):
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        rect = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5,
+                                                   -0.5)
+        painter.setPen(QtGui.QColor(MUTED))
+        painter.setBrush(QtGui.QColor(RAISED))
+        painter.drawRoundedRect(rect, 6, 6)
+        box = self.IMAGE_BOX
+        img_rect = QtCore.QRectF((self.WIDTH - box) / 2.0, 8, box,
+                                 box)
+        if self._image is not None:
+            painter.drawImage(img_rect, self._image)
+        elif self._swatch is not None:
+            painter.setPen(QtCore.Qt.NoPen)
+            painter.setBrush(QtGui.QColor(self._swatch))
+            painter.drawRect(img_rect)
+        else:
+            painter.setPen(QtGui.QColor(MUTED))
+            painter.drawText(img_rect, QtCore.Qt.AlignCenter,
+                             "No picture")
+        font = painter.font()
+        font.setPointSize(10)
+        font.setBold(True)
+        painter.setFont(font)
+        metrics = QtGui.QFontMetrics(font)
+        label = metrics.elidedText(self._label,
+                                   QtCore.Qt.ElideRight,
+                                   self.WIDTH - 12)
+        painter.setPen(QtGui.QColor(TEXT))
+        painter.drawText(
+            QtCore.QRectF(6, 8 + box + 4, self.WIDTH - 12, 22),
+            QtCore.Qt.AlignCenter, label)
+
+
 class Wheel(QtWidgets.QWidget):
     """The docked wheel panel: header, search, help line, rings,
     centre dial, bottom row. Parented to the centre pane and
@@ -541,7 +706,17 @@ class Wheel(QtWidgets.QWidget):
         self._canvas.slice_hovered.connect(self._on_canvas_hovered)
         self._canvas.slice_hover_cleared.connect(
             self.slice_hover_cleared.emit)
+        self._canvas.slice_hover_cleared.connect(
+            self._hide_preview)
         self._canvas.type_to_search.connect(self.focus_search)
+
+        # P1: the large named preview, a child of the canvas in
+        # its top-left corner. It follows the hovered or
+        # keyboard-focused outer slice; page slices and an empty
+        # hover hide it.
+        self._preview = SlicePreview(self._canvas)
+        self._preview.move(6, 6)
+        self._preview_slice = None
 
         # Bottom row: Save, the pack slot, Close.
         bottom = QtWidgets.QWidget(self)
@@ -638,10 +813,72 @@ class Wheel(QtWidgets.QWidget):
         return self._dial_label.text()
 
     def set_page(self, key):
+        self._hide_preview()
         self._canvas.set_page(key)
 
     def set_slices(self, slices, empty_note=None):
         self._canvas.set_slices(slices, empty_note)
+        # The model rebuilds its slice objects on every sync, so
+        # the previewed slice is re-found by key in the new list:
+        # still there, the preview follows it (with any fresher
+        # picture); gone (a pick changed the page's material, a
+        # search filtered it out), the preview hides instead of
+        # showing a slice the ring no longer holds.
+        if self._preview_slice is not None:
+            match = next(
+                (s for s in slices
+                 if s.key == self._preview_slice.key), None)
+            if match is None:
+                self._hide_preview()
+            else:
+                self._show_preview(match)
+
+    # -- pictures (P1) --------------------------------------------
+
+    def set_thumbnail_provider(self, provider):
+        """Hand the wheel its picture supply: a callable taking a
+        slice's thumb key and returning a QImage, or None while
+        the picture is still being made. The window owns the
+        supply (and the cache behind it); the wheel just paints
+        what it is given."""
+        self._canvas.set_thumbnail_provider(provider)
+        self.refresh_preview()
+
+    @property
+    def preview(self):
+        """The large preview widget (test hook)."""
+        return self._preview
+
+    def refresh_preview(self):
+        """Re-read the previewed slice's picture — a picture that
+        was still being made when the hover landed may be ready
+        now (the window calls this after each bake)."""
+        if self._preview_slice is not None:
+            self._show_preview(self._preview_slice)
+
+    def _show_preview(self, slice_):
+        self._preview_slice = slice_
+        # The corner only clears the rings when the canvas is
+        # big enough; below that the help line names the slice
+        # and the object itself still previews live, so nothing
+        # is lost by hiding the panel rather than covering a
+        # slice with it.
+        if self._canvas.width() < 600 or self._canvas.height() < 330:
+            self._preview.hide()
+            return
+        image = self._canvas.thumbnail_for(slice_)
+        if image is None and slice_.thumb is None \
+                and slice_.swatch is None:
+            self._preview.hide()
+            return
+        self._preview.set_content(image, slice_.label,
+                                  slice_.swatch)
+        self._preview.show()
+        self._preview.raise_()
+
+    def _hide_preview(self):
+        self._preview_slice = None
+        self._preview.hide()
 
     def set_save_enabled(self, enabled):
         """PO10 enables Save when the saved library lands."""
@@ -801,6 +1038,7 @@ class Wheel(QtWidgets.QWidget):
 
     def _on_canvas_activated(self, ring, index):
         if ring == "inner":
+            self._hide_preview()
             key = WHEEL_PAGES[index][0]
             self._canvas.set_page(key)
             self.page_changed.emit(key)
@@ -812,10 +1050,12 @@ class Wheel(QtWidgets.QWidget):
 
     def _on_canvas_hovered(self, ring, index):
         if ring == "inner":
+            self._hide_preview()
             self.set_help(WHEEL_PAGES[index][2])
             return
         slices = self._canvas.slices
         if 0 <= index < len(slices):
+            self._show_preview(slices[index])
             self.slice_hovered.emit(self._canvas.page,
                                     slices[index].key)
 

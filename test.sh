@@ -54,7 +54,8 @@ run "A2 headless" \
   test_light_engine.ShadowBiasTests \
   test_light_engine.ShadowPickerTests \
   test_light_engine.AreaLightTests \
-  test_light_engine.FilmLookTests
+  test_light_engine.FilmLookTests \
+  test_light_engine.ThumbnailTests
 run "B2 headless" \
   test_light_engine.ObjImportTests test_light_engine.GlbImportTests \
   test_light_engine.ObjExportTests test_light_engine.GlbExportTests \
@@ -250,6 +251,15 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
   run "C47b QtContactShadow remaining 2" \
     test_light_engine.QtContactShadowTests.test_tavern_grounding_and_animation_follow \
     test_light_engine.QtContactShadowTests.test_window_undo_modified_and_gui_1366
+  run "C48a QtThumbnails first 4" \
+    test_light_engine.QtThumbnailTests.test_style_slices_carry_picture_keys \
+    test_light_engine.QtThumbnailTests.test_pictures_fill_in_and_are_all_different \
+    test_light_engine.QtThumbnailTests.test_pick_three_materials_by_picture \
+    test_light_engine.QtThumbnailTests.test_hover_shows_large_preview_and_previews_object
+  run "C48b QtThumbnails remaining 3" \
+    test_light_engine.QtThumbnailTests.test_layout_pictures_and_pick_by_picture \
+    test_light_engine.QtThumbnailTests.test_image_maps_dialog_pictures_and_checker \
+    test_light_engine.QtThumbnailTests.test_wheel_open_pump_close_changes_no_scene_data
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

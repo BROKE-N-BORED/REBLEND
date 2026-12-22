@@ -23,6 +23,8 @@ from . import meshio_glb as meshio_glb_mod
 from . import meshio_obj as meshio_obj_mod
 from . import particles as particles_mod
 from . import style as style_mod
+from . import texture_cache as texture_cache_mod
+from . import thumbnails as thumbnails_mod
 from . import updater as updater_mod
 from .pack_api import PackManager
 from . import video as video_mod
@@ -1194,8 +1196,16 @@ class MainWindow(QtWidgets.QMainWindow):
         # decimals, is never clamped or rounded by a focus-out).
         self._image_maps_dialog = None
         self._image_maps_file_labels = {}
+        self._image_maps_thumb_labels = {}
         self._image_maps_choose_btns = {}
         self._image_maps_clear_btns = {}
+        # P1: the thumbnail bank (materials by picture) and its
+        # pump timer. The bank is built lazily on first use; the
+        # timer bakes one queued picture at a time while the
+        # wheel or the maps dialog is up, so opening either never
+        # waits on a page of bakes.
+        self._thumb_bank = None
+        self._thumb_timer = None
         self._image_maps_spins = {}
         self._image_maps_spin_shown = {}
         self._image_maps_status = None
@@ -3073,16 +3083,25 @@ class MainWindow(QtWidgets.QMainWindow):
         ], None)
 
         # Style: every style at once, no paging, no cap — plus
-        # None first. The search box filters by name.
+        # None first. The search box filters by name. P1: each
+        # style carries its picture key — the picture is the
+        # style as a pick delivers it (its defaults and the
+        # colour its name promises); None's picture is the
+        # material's own plain colour, flat, which is all a
+        # plain colour has to show.
         query = self._wheel_search.strip().lower()
+        plain_color = mat.get("base_color", "#b0b0b0")
         style_slices = []
         for key, display, swatch in self._style_entries():
             if query and query not in display.lower():
                 continue
+            thumb = ("flat", plain_color) if key == "none" \
+                else ("style", key)
             style_slices.append(WheelSlice(
                 key, display, kind="pick", swatch=swatch,
                 checked=(style == key), enabled=enabled,
-                help_key="texture", payload={"apply": ("style", key)}))
+                help_key="texture", payload={"apply": ("style", key)},
+                thumb=thumb))
         style_note = None
         if not style_slices:
             style_note = 'No style matches "%s".' \
@@ -3091,14 +3110,30 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Layout: the style's layouts, plus the current layout's
         # size knobs in Advanced. A style with one layout shows
-        # just that one — there is nothing to choose.
+        # just that one — there is nothing to choose. P1: each
+        # layout carries a picture key spelling the current
+        # material (its colour, its knobs, its piece sizes)
+        # under that layout, because a layout pick changes the
+        # layout and nothing else — the picture shows exactly
+        # what the pick would do to this material.
         layout = resolve_layout(style, mat.get("layout"))
-        layout_slices = [
-            WheelSlice(key, LAYOUT_DISPLAY[key], kind="pick",
-                       checked=(layout == key), enabled=enabled,
-                       help_key="layout",
-                       payload={"apply": ("layout", key)})
-            for key in layouts_for_style(style)]
+        layout_slices = []
+        for key in layouts_for_style(style):
+            if style == "none":
+                thumb = ("flat", plain_color)
+            else:
+                width, length = merged_layout_size(
+                    key, mat.get("layout_size"))
+                thumb = ("layout", style, key,
+                         mat.get("base_color"),
+                         tuple(sorted(merged_params(
+                             style, mat.get("params")).items())),
+                         (width, length))
+            layout_slices.append(WheelSlice(
+                key, LAYOUT_DISPLAY[key], kind="pick",
+                checked=(layout == key), enabled=enabled,
+                help_key="layout",
+                payload={"apply": ("layout", key)}, thumb=thumb))
         if advanced:
             for row in layout_rows_for(layout):
                 binding = self._layout_size_binding(row)
@@ -4442,6 +4477,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._on_wheel_dial_changed)
             self._wheel.dial.editingFinished.connect(
                 self._commit_live_edit)
+            # P1: the wheel paints the pictures this provider
+            # returns for each slice's picture key.
+            self._wheel.set_thumbnail_provider(self._thumb_image)
             self._wheel.set_help(self._wheel_default_help())
         # PKL: the wheel now exists — loaded packs put their
         # bottom-row buttons on it.
@@ -4457,6 +4495,84 @@ class MainWindow(QtWidgets.QMainWindow):
         self._clear_material_preview()
         self._wheel.close_wheel()
         self._viewport.setFocus()
+
+    # -- pictures (P1): the thumbnail bank -------------------------
+
+    def _thumbnail_bank(self):
+        """The one thumbnail bank for this window, built on first
+        use. Its disk cache is the textures' own folder — the
+        viewport's override included — so the Image maps dialog's
+        measured size and Clear button cover the pictures too."""
+        if self._thumb_bank is None:
+            bank = thumbnails_mod.ThumbnailBank(
+                lambda: texture_cache_mod.texture_cache_dir(
+                    self._viewport._texture_cache_dir))
+            bank.on_baked = self._on_thumbnails_baked
+            self._thumb_bank = bank
+        return self._thumb_bank
+
+    def _thumb_image(self, thumb, priority=False):
+        """The wheel's thumbnail provider: a slice's picture, or
+        None while it is still being made (the slice keeps its
+        colour dot meanwhile, and the pump below brings the
+        picture). The descriptor is the window's own spelling of
+        what the picture must show — a style as a pick delivers
+        it, or the current material under one layout — and it is
+        resolved here, where the material lives, so the wheel
+        never learns what a material is."""
+        if not isinstance(thumb, tuple) or not thumb:
+            return None
+        bank = self._thumbnail_bank()
+        kind = thumb[0]
+        if kind == "flat":
+            return bank.flat_image(thumb[1])
+        if kind == "style":
+            image = bank.style_image(thumb[1], priority=priority)
+        elif kind == "layout":
+            _kind, style, layout, color, params, sizes = thumb
+            image = bank.style_image(
+                style, layout=layout, base_color=color,
+                params=dict(params), sizes=sizes, priority=priority)
+        else:
+            return None
+        if image is None:
+            self._ensure_thumb_timer()
+        return image
+
+    def _ensure_thumb_timer(self):
+        """Run the bake pump while pictures are queued: one bake
+        per tick, so a page of pictures fills in without the
+        wheel ever freezing on a bake."""
+        if self._thumb_timer is None:
+            self._thumb_timer = QtCore.QTimer(self)
+            self._thumb_timer.setInterval(10)
+            self._thumb_timer.timeout.connect(self._pump_thumbnails)
+        if not self._thumb_timer.isActive():
+            self._thumb_timer.start()
+
+    def _pump_thumbnails(self):
+        if self._thumb_bank is None \
+                or self._thumb_bank.pending_count() == 0:
+            if self._thumb_timer is not None:
+                self._thumb_timer.stop()
+            return
+        self._thumb_bank.pump(1)
+        if self._thumb_bank.pending_count() == 0 \
+                and self._thumb_timer is not None:
+            self._thumb_timer.stop()
+
+    def _on_thumbnails_baked(self):
+        """A queued picture landed: repaint the wheel (its slices
+        ask the provider again on paint), refresh the large
+        preview in case the hovered picture was the one baking,
+        and refresh the maps dialog if it is showing thumbnails
+        of the user's files."""
+        if self._wheel is not None:
+            self._wheel.canvas.update()
+            self._wheel.refresh_preview()
+        if self._image_maps_dialog is not None \
+                and self._image_maps_dialog.isVisible():
+            self._refresh_image_maps_dialog()
 
     # -- image maps (TX): dialog, picking, live preview --------------
     def _open_image_maps(self):
@@ -4533,25 +4649,37 @@ class MainWindow(QtWidgets.QMainWindow):
         grid = QtWidgets.QGridLayout()
         grid.setSpacing(6)
         grid.setHorizontalSpacing(14)
-        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(2, 1)
         for row, role in enumerate(image_maps_mod.MAP_ROLES):
             name = QtWidgets.QLabel(
                 str(labels.get(role, role)).replace("&", "&&"))
             grid.addWidget(name, row, 0)
+            # P1: each row shows its own picture — the chosen
+            # file's thumbnail, or the magenta checker when the
+            # file is missing or unreadable, the same stand-in
+            # the viewport draws on the object. An empty row
+            # shows an empty frame: no picture is no picture.
+            thumb = QtWidgets.QLabel("")
+            thumb.setFixedSize(52, 52)
+            thumb.setAlignment(QtCore.Qt.AlignCenter)
+            thumb.setStyleSheet(
+                "border: 1px solid %s;" % style_mod.MUTED)
+            grid.addWidget(thumb, row, 1)
             file_label = QtWidgets.QLabel("None")
             file_label.setMinimumWidth(180)
-            grid.addWidget(file_label, row, 1)
+            grid.addWidget(file_label, row, 2)
             choose = QtWidgets.QPushButton("Choose…")
             choose.clicked.connect(
                 lambda _checked=False, r=role:
                 self._choose_material_map(r))
-            grid.addWidget(choose, row, 2)
+            grid.addWidget(choose, row, 3)
             clear = QtWidgets.QPushButton("Clear")
             clear.clicked.connect(
                 lambda _checked=False, r=role:
                 self._clear_material_map(r))
-            grid.addWidget(clear, row, 3)
+            grid.addWidget(clear, row, 4)
             self._image_maps_file_labels[role] = file_label
+            self._image_maps_thumb_labels[role] = thumb
             self._image_maps_choose_btns[role] = choose
             self._image_maps_clear_btns[role] = clear
         layout.addLayout(grid)
@@ -4662,6 +4790,57 @@ class MainWindow(QtWidgets.QMainWindow):
         group, axis = key.rsplit("_", 1)
         return float(transform[group][0 if axis == "x" else 1])
 
+    def _refresh_image_map_thumb(self, role, path):
+        """One map row's picture (P1): the chosen file's own
+        thumbnail while it loads (an empty frame until the bank's
+        pump brings it), the magenta checker when the file is
+        missing or cannot be read — the same stand-in the
+        viewport draws — and an empty frame when no file is
+        chosen. The tooltip says which of those it is, in the
+        same plain words the viewport's warnings use."""
+        thumb = self._image_maps_thumb_labels.get(role)
+        if thumb is None:
+            return
+        if not path:
+            thumb.setPixmap(QtGui.QPixmap())
+            thumb.setToolTip("")
+            return
+        resolved = image_maps_mod.resolve_map_path(
+            path, self._scene_base_path())
+        if not os.path.isfile(resolved):
+            thumb.setPixmap(QtGui.QPixmap.fromImage(
+                thumbnails_mod.checker_image(52)))
+            thumb.setToolTip(
+                "This picture is missing, so a magenta checker "
+                "stands in for it.")
+            return
+        bank = self._thumbnail_bank()
+        image = bank.map_image(resolved)
+        if image is None:
+            if bank.map_unreadable(resolved):
+                # The bytes cannot be read at all: no bake will
+                # ever be queued, so the checker stands in now.
+                thumb.setPixmap(QtGui.QPixmap.fromImage(
+                    thumbnails_mod.checker_image(52)))
+                thumb.setToolTip(
+                    "This picture cannot be read, so a magenta "
+                    "checker stands in for it.")
+            else:
+                # Still baking: the frame stays empty for the
+                # moment (never a fake picture), the pump runs,
+                # and this dialog refreshes when the bake lands.
+                self._ensure_thumb_timer()
+                thumb.setPixmap(QtGui.QPixmap())
+                thumb.setToolTip("Making the picture...")
+            return
+        pixmap = QtGui.QPixmap.fromImage(image)
+        if pixmap.width() > 50 or pixmap.height() > 50:
+            pixmap = pixmap.scaled(
+                50, 50, QtCore.Qt.KeepAspectRatio,
+                QtCore.Qt.SmoothTransformation)
+        thumb.setPixmap(pixmap)
+        thumb.setToolTip(path or "")
+
     def _refresh_image_maps_dialog(self):
         """Show the selected material exactly as stored: file
         names or None, Clear only where a map is set, every spin
@@ -4676,6 +4855,7 @@ class MainWindow(QtWidgets.QMainWindow):
             file_label.setText(
                 os.path.basename(path) if path else "None")
             file_label.setToolTip(path or "")
+            self._refresh_image_map_thumb(role, path)
             self._image_maps_choose_btns[role].setEnabled(
                 obj is not None)
             self._image_maps_clear_btns[role].setEnabled(
@@ -5015,6 +5195,10 @@ class MainWindow(QtWidgets.QMainWindow):
         slice_ = self._find_wheel_slice(page, key)
         if slice_ is None:
             return
+        if slice_.thumb is not None:
+            # P1: the picture under the pointer jumps the bake
+            # queue — it is the one being looked at.
+            self._thumb_image(slice_.thumb, priority=True)
         if slice_.help_key:
             self._wheel.set_help(FIELD_HELP[slice_.help_key])
         payload = slice_.payload
