@@ -190,6 +190,11 @@ GL_BLEND = 0x0BE2
 GL_SRC_ALPHA = 0x0302
 GL_ONE_MINUS_SRC_ALPHA = 0x0303
 GL_ONE = 0x0001
+# Contact shadows (AO): multiply blending — the drawn factor
+# replaces the blend source and the surface colour is the factor's
+# input (blend func ZERO / SRC_COLOR).
+GL_ZERO = 0x0000
+GL_SRC_COLOR = 0x0300
 
 # Interleaved particle VBO layout (T17): position (3) + color (3) +
 # size (1) + alpha (1) = 8 floats, matching particles.PARTICLE_FLOATS
@@ -247,6 +252,121 @@ VERTEX_STRIDE = 32
 # 1024 — the 1024 map showed 4-8 px stair-steps on diagonal shadow
 # edges in the close-up shot).
 SHADOW_MAP_SIZE = 2048
+
+# Contact shadows (AO): the cheap grounding fix from the plan —
+# a soft dark patch on the surface each object rests on, computed
+# fresh every paint from the objects' real world bounds, so it
+# follows animation and edits and is never stored in the scene.
+# The patch is an ellipse over the caster's footprint, widened a
+# little past the footprint and further as the caster rises (a
+# lifted object's grounding spreads and fades, like a real shadow
+# losing its contact). Strength is the centre darkening fraction
+# at rest; the fade range is the caster's own height (at least
+# CONTACT_MIN_FADE_CM), past which there is no patch at all.
+# Receivers are the flat-topped shapes — plane and box — plus
+# mesh objects, whose receiving surface is taken as their
+# bounds top: exact for a flat ground or tabletop mesh, an
+# approximation for anything else. Curved primitive tops
+# (sphere, cylinder, cone, torus) are not receivers: a patch
+# floating at a curved top's bounds height would be a lie.
+# A caster must have cast_shadow on and a receiver receive_shadow
+# on, the same two flags the shadow map reads.
+CONTACT_MAX_STRENGTH = 0.5
+CONTACT_MIN_FADE_CM = 10.0
+CONTACT_REST_TOLERANCE_CM = 0.5
+CONTACT_SPREAD = 0.35
+CONTACT_RISE_SPREAD = 0.4
+CONTACT_Z_LIFT_CM = 0.2
+CONTACT_RECEIVER_SHAPES = ("plane", "box", "mesh")
+
+
+def contact_shadow_patches(bounds):
+    """The contact patches for one frame, from world bounds.
+
+    ``bounds`` is a list of (object_id, shape, cast_shadow,
+    receive_shadow, mn, mx) with mn/mx world-space AABB corners.
+    Returns a list of dicts — caster, receiver, centre (x, y),
+    radii (x, y), z (the receiving surface height), strength
+    (centre darkening fraction, 0..CONTACT_MAX_STRENGTH) — in
+    caster order. Pure (no GL, no scene), so the suite can check
+    the geometry without a context.
+
+    A caster's surface is the highest eligible receiver top at
+    or below its base (within the rest tolerance): the floor
+    under a table's legs is not the table's surface, and the
+    table top is the mug's. A caster intersecting a receiver
+    (base below its top by more than the tolerance) gets no
+    patch from it, and neither does a caster whose footprint
+    misses the receiver entirely.
+    """
+    patches = []
+    receivers = [b for b in bounds
+                 if b[3] and b[1] in CONTACT_RECEIVER_SHAPES]
+    for cid, shape, cast, _recv, cmn, cmx in bounds:
+        if not cast:
+            continue
+        if shape == "sphere":
+            # A sphere touches at a point, not across its whole
+            # silhouette: its grounding patch is drawn from the
+            # middle of the footprint, not the bounds' edge.
+            cx = (cmn[0] + cmx[0]) / 2.0
+            cy = (cmn[1] + cmx[1]) / 2.0
+            hx = (cmx[0] - cmn[0]) / 2.0 * 0.6
+            hy = (cmx[1] - cmn[1]) / 2.0 * 0.6
+            cmn = (cx - hx, cy - hy, cmn[2])
+            cmx = (cx + hx, cy + hy, cmx[2])
+        height = cmx[2] - cmn[2]
+        fade = max(height, CONTACT_MIN_FADE_CM)
+        best = None
+        for rid, _rshape, _rcast, _rrecv, rmn, rmx in receivers:
+            if rid == cid:
+                continue
+            top = rmx[2]
+            gap = cmn[2] - top
+            if gap < -CONTACT_REST_TOLERANCE_CM or gap >= fade:
+                continue
+            # The footprint itself, clipped to the receiver: a
+            # caster hanging off a table's edge grounds only the
+            # part over the table.
+            fx0 = max(cmn[0], rmn[0])
+            fx1 = min(cmx[0], rmx[0])
+            fy0 = max(cmn[1], rmn[1])
+            fy1 = min(cmx[1], rmx[1])
+            if fx1 <= fx0 or fy1 <= fy0:
+                continue
+            # The drawn quad is the footprint widened by the
+            # spread this gap earns (the fade zone the shader
+            # softens across), clipped to the receiver again so
+            # no darkening ever lands past the surface's edge.
+            spread_x = CONTACT_SPREAD * (fx1 - fx0) / 2.0 \
+                + CONTACT_RISE_SPREAD * max(gap, 0.0)
+            spread_y = CONTACT_SPREAD * (fy1 - fy0) / 2.0 \
+                + CONTACT_RISE_SPREAD * max(gap, 0.0)
+            x0 = max(fx0 - spread_x, rmn[0])
+            x1 = min(fx1 + spread_x, rmx[0])
+            y0 = max(fy0 - spread_y, rmn[1])
+            y1 = min(fy1 + spread_y, rmx[1])
+            if best is None or top > best[0]:
+                best = (top, gap, x0, x1, y0, y1, rid,
+                        fx0, fx1, fy0, fy1)
+        if best is None:
+            continue
+        top, gap, x0, x1, y0, y1, rid, fx0, fx1, fy0, fy1 = best
+        t = max(gap, 0.0) / fade
+        strength = CONTACT_MAX_STRENGTH * (1.0 - t) ** 2
+        if strength <= 0.0:
+            continue
+        patches.append({
+            "caster": cid, "receiver": rid,
+            "center": ((x0 + x1) / 2.0, (y0 + y1) / 2.0),
+            "radii": ((x1 - x0) / 2.0, (y1 - y0) / 2.0),
+            "footprint_center": ((fx0 + fx1) / 2.0,
+                                 (fy0 + fy1) / 2.0),
+            "footprint_radii": ((fx1 - fx0) / 2.0,
+                                (fy1 - fy0) / 2.0),
+            "z": top, "gap": max(gap, 0.0), "strength": strength,
+        })
+    return patches
 
 # Frame stats (UI10) + self-tuning quality (UI11).
 # The rolling average covers the last 30 paints; the readout appears
@@ -752,6 +872,14 @@ class Viewport(QOpenGLWidget):
         self._particle_vao = None
         self._particle_vbo = None
         self._particle_count = 0
+        # Contact shadows (AO): one unit-quad VAO, created lazily;
+        # _contact_count is the patch count from the last paint.
+        # _disable_contact_shadows is a test/proof hook only — no
+        # user control reads it; the feature is automatic (U41).
+        self._contact_vao = None
+        self._contact_vbo = None
+        self._contact_count = 0
+        self._disable_contact_shadows = False
         self._frame = 0
         self.selected_id = None
         # Gizmo (T12): the transform mode, default Move. One VAO per
@@ -1668,6 +1796,19 @@ class Viewport(QOpenGLWidget):
                 pass
             self._particle_vbo = None
         self._particle_count = 0
+        if self._contact_vao is not None:
+            try:
+                self._contact_vao.destroy()
+            except Exception:
+                pass
+            self._contact_vao = None
+        if self._contact_vbo is not None:
+            try:
+                self._contact_vbo.destroy()
+            except Exception:
+                pass
+            self._contact_vbo = None
+        self._contact_count = 0
         self._destroy_procedural_textures()
         self._destroy_map_textures()
         if self._shadow_fbo is not None:
@@ -2651,6 +2792,12 @@ class Viewport(QOpenGLWidget):
             self._draw_grid(gl, proj, view)
         if self._scene:
             self._draw_objects(gl, proj, view, light_space)
+            # Contact shadows (AO) over the shaded objects, under
+            # everything transparent or editorial: they are scene
+            # shading, so clean captures keep them and the grid
+            # (drawn before the objects) never receives them.
+            if self._effective_shading_mode() == "shaded":
+                self._draw_contact_shadows(gl, proj, view)
             # Particles (T17) draw after the opaque objects and
             # before the selection box and gizmo: they are transparent
             # scene content, so they need the depth buffer filled and
@@ -3238,6 +3385,117 @@ class Viewport(QOpenGLWidget):
             self._shadow_error = None
             return
         self._build_shadow_map(size)
+
+    def _world_aabb(self, obj):
+        """One object's world-space AABB at the current frame:
+        its local bounds corners through its (animation-sampled)
+        model matrix — the same construction _scene_aabb uses
+        for the whole scene."""
+        lo, hi = self._object_bounds(obj)
+        model = self._model_matrix(obj)
+        mn = [float("inf")] * 3
+        mx = [float("-inf")] * 3
+        for cx in (lo[0], hi[0]):
+            for cy in (lo[1], hi[1]):
+                for cz in (lo[2], hi[2]):
+                    w = apply_matrix(model, (cx, cy, cz))
+                    for i in range(3):
+                        mn[i] = min(mn[i], w[i])
+                        mx[i] = max(mx[i], w[i])
+        return tuple(mn), tuple(mx)
+
+    def contact_shadow_patches(self):
+        """This frame's contact patches (AO), from the scene's
+        visible geometry at the current frame. Hidden objects
+        neither cast nor receive. See the module-level
+        contact_shadow_patches() for the geometry rules."""
+        if not self._scene or self._disable_contact_shadows:
+            return []
+        bounds = []
+        for obj in self._geometry_objects():
+            if obj.get("visible", True) is False:
+                continue
+            mn, mx = self._world_aabb(obj)
+            bounds.append((obj.get("id"), obj.get("shape"),
+                           bool(obj.get("cast_shadow", True)),
+                           bool(obj.get("receive_shadow", True)),
+                           mn, mx))
+        return contact_shadow_patches(bounds)
+
+    def _ensure_contact_vao(self):
+        """The unit-quad VAO for contact patches: two triangles
+        spanning (-0.5..0.5) in x/y at z 0, position only. Each
+        patch's model matrix places, sizes, and lifts it."""
+        if self._contact_vao is not None:
+            return self._contact_vao, self._contact_vbo
+        gl = self._gl
+        verts = array("f", [
+            -0.5, -0.5, 0.0, 0.5, -0.5, 0.0, 0.5, 0.5, 0.0,
+            -0.5, -0.5, 0.0, 0.5, 0.5, 0.0, -0.5, 0.5, 0.0])
+        vao = QOpenGLVertexArrayObject()
+        vao.create()
+        vao.bind()
+        buf = QOpenGLBuffer(QOpenGLBuffer.VertexBuffer)
+        buf.create()
+        buf.bind()
+        buf.allocate(verts.tobytes(), len(verts.tobytes()))
+        gl.glEnableVertexAttribArray(0)
+        gl.glVertexAttribPointer(0, 3, GL_FLOAT, 0, 12,
+                                 shiboken6.VoidPtr(0))
+        buf.release()
+        vao.release()
+        self._contact_vao = vao
+        self._contact_vbo = buf
+        return vao, buf
+
+    def _draw_contact_shadows(self, gl, proj, view):
+        """Draw the contact patches (AO): one multiply-blended
+        quad per patch, after the shaded objects and before the
+        particles, so the grounding darkens the surface it sits
+        on and nothing else — depth test on (a patch behind an
+        object is hidden by it), depth write off (patches never
+        occlude), and the blend state the particle pass expects
+        is restored on the way out. Only the Shaded mode draws
+        them: the modelling modes read no scene shading at all,
+        and every clean render path (stills, frames, video,
+        transparent captures) forces Shaded through
+        full_quality(), so they all carry the grounding."""
+        patches = self.contact_shadow_patches()
+        self._contact_count = len(patches)
+        if not patches:
+            return
+        vao, _buf = self._ensure_contact_vao()
+        prog = self._programs["contact"]
+        prog.bind()
+        prog.setUniformValue("uProj", proj)
+        prog.setUniformValue("uView", view)
+        gl.glEnable(GL_BLEND)
+        gl.glBlendFunc(GL_ZERO, GL_SRC_COLOR)
+        gl.glDepthMask(False)
+        vao.bind()
+        for patch in patches:
+            cx, cy = patch["center"]
+            rx, ry = patch["radii"]
+            model = compose_matrix(
+                (cx, cy, patch["z"] + CONTACT_Z_LIFT_CM),
+                (0.0, 0.0, 0.0), (rx * 2.0, ry * 2.0, 1.0))
+            prog.setUniformValue(
+                "uModel",
+                QtGui.QMatrix4x4(*[v for row in model for v in row]))
+            _set_scalar(gl, prog, "uStrength", patch["strength"])
+            frx, fry = patch["footprint_radii"]
+            fcx, fcy = patch["footprint_center"]
+            prog.setUniformValue(
+                "uInner", QtGui.QVector2D(frx / rx, fry / ry))
+            prog.setUniformValue(
+                "uOffset", QtGui.QVector2D((fcx - cx) / (2.0 * rx),
+                                           (fcy - cy) / (2.0 * ry)))
+            gl.glDrawArrays(GL_TRIANGLES, 0, 6)
+        vao.release()
+        gl.glDepthMask(True)
+        gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        gl.glDisable(GL_BLEND)
+        prog.release()
 
     def _scene_aabb(self):
         """World-space bounds of the geometry at the current frame:

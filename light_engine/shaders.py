@@ -1,6 +1,6 @@
 """GLSL shader sources for the OpenGL 3.3 Core renderer (T1).
 
-Five programs, all GLSL 330:
+Six programs, all GLSL 330:
 
 - ``pbr_lite``: the object program. Per-fragment Cook-Torrance PBR
   (GGX distribution, Schlick Fresnel, Smith geometry) with every
@@ -33,6 +33,9 @@ Five programs, all GLSL 330:
   viewport draws live particles with it: one merged VBO, two draw
   calls by blend mode (alpha for smoke/dust/snow, additive for
   fire/sparks).
+- ``contact``: the AO contact-shadow quad (a radial multiply
+  falloff; the viewport draws one per resting object, after the
+  shaded objects and before the particles).
 - ``solid_matcap``: the two cheap viewport modes (SHD) in one
   program, picked by a mode uniform. Solid is flat-lit from the
   face normal the fragment derivatives give, in the object's base
@@ -1313,6 +1316,56 @@ void main() {
 }
 """
 
+# -- contact (AO) ---------------------------------------------------------
+# Contact shadows: one unit quad per patch, drawn by the viewport
+# over the surface an object rests on, with multiply blending
+# (blend func ZERO / SRC_COLOR), so the fragment colour here is
+# the factor the surface colour is multiplied by: 1.0 at the
+# patch edge (no change), 1.0 - uStrength at the centre. The
+# falloff is the inscribed ellipse of the quad, so a patch is an
+# ellipse whatever the quad's aspect. uStrength already carries
+# the height fade the viewport computed from the real gap, so
+# this program stays a pure radial falloff.
+
+CONTACT_VERT = """#version 330 core
+layout(location = 0) in vec3 aPos;
+
+uniform mat4 uModel;
+uniform mat4 uView;
+uniform mat4 uProj;
+
+out vec2 vLocal;
+
+void main() {
+    vLocal = aPos.xy;
+    gl_Position = uProj * uView * uModel * vec4(aPos, 1.0);
+}
+"""
+
+CONTACT_FRAG = """#version 330 core
+in vec2 vLocal;
+
+uniform float uStrength;
+uniform vec2 uInner;
+uniform vec2 uOffset;
+
+out vec4 FragColor;
+
+void main() {
+    // Distance in footprint units: 1.0 at the caster's own edge,
+    // where the darkening is full — the grounding reads at the
+    // contact line, not only under the hidden middle — fading
+    // to nothing at 1.35, inside the quad's spread margin, so
+    // the quad's own edge never shows. uOffset carries the
+    // footprint centre's shift when a receiver's edge clipped
+    // the quad asymmetrically.
+    vec2 q = (vLocal - uOffset) * 2.0 / uInner;
+    float r = length(q);
+    float fall = pow(smoothstep(1.35, 1.0, r), 1.5);
+    FragColor = vec4(vec3(1.0 - uStrength * fall), 1.0);
+}
+"""
+
 # -- solid_matcap (SHD) ---------------------------------------------------
 # The cheap viewport modes over the same object VAOs the shaded pass
 # uses (position 0, normal 1; the uv attribute rides along unused).
@@ -1425,6 +1478,7 @@ PROGRAMS = {
     "depth": (DEPTH_VERT, DEPTH_FRAG),
     "lines": (LINES_VERT, LINES_FRAG),
     "points": (POINTS_VERT, POINTS_FRAG),
+    "contact": (CONTACT_VERT, CONTACT_FRAG),
     "solid_matcap": (SOLID_MATCAP_VERT, SOLID_MATCAP_FRAG),
 }
 

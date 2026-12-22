@@ -244,6 +244,12 @@ if [ "$LIGHT_ENGINE_QT_TESTS" = "1" ]; then
   run "C46b QtOneTapQuality remaining 2" \
     test_light_engine.QtOneTapQualityTests.test_persistence_wheel_sync_and_export_return \
     test_light_engine.QtOneTapQualityTests.test_gui_1366_and_smaller_fit_without_clipping
+  run "C47a QtContactShadow first 2" \
+    test_light_engine.QtContactShadowTests.test_patch_geometry_flags_and_falloff \
+    test_light_engine.QtContactShadowTests.test_pixels_resting_raised_shadow_light_and_cost
+  run "C47b QtContactShadow remaining 2" \
+    test_light_engine.QtContactShadowTests.test_tavern_grounding_and_animation_follow \
+    test_light_engine.QtContactShadowTests.test_window_undo_modified_and_gui_1366
 fi
 if [ "$fail" = "0" ]; then
   echo "All groups passed."

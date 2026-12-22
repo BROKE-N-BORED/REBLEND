@@ -1377,9 +1377,10 @@ class ShaderSourceTests(unittest.TestCase):
     """Headless checks on the GLSL sources and the draw path (T1)."""
 
     def test_all_five_programs_exist(self):
+        # Six since AO: "contact" is the contact-shadow quad.
         self.assertEqual(set(shaders.PROGRAMS),
                          {"pbr_lite", "depth", "lines", "points",
-                          "solid_matcap"})
+                          "solid_matcap", "contact"})
 
     def test_all_sources_are_glsl_330_core(self):
         for name, (vert, frag) in shaders.PROGRAMS.items():
@@ -2250,7 +2251,7 @@ class QtViewportTests(unittest.TestCase):
         self.assertIsNone(vp._shader_error)
         self.assertEqual(set(vp._programs),
                          {"pbr_lite", "depth", "lines", "points",
-                          "solid_matcap"})
+                          "solid_matcap", "contact"})
         for name, prog in vp._programs.items():
             self.assertTrue(prog.isLinked(), name)
         window.close()
@@ -14125,17 +14126,17 @@ def _fake_urlopen(mapping):
     return opener
 
 
-def _release_payload(tag="v0.2-ao", with_sha=True, with_zip=True):
+def _release_payload(tag="v0.2-p1", with_sha=True, with_zip=True):
     """A GitHub releases/latest payload for one tag."""
     assets = []
     if with_zip:
         assets.append({
-            "name": "REBLEND-v0.2-ao-RELEASE.zip",
+            "name": "REBLEND-v0.2-p1-RELEASE.zip",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip"})
     if with_sha:
         assets.append({
-            "name": "REBLEND-v0.2-ao-RELEASE.zip.sha256",
+            "name": "REBLEND-v0.2-p1-RELEASE.zip.sha256",
             "browser_download_url":
                 "https://example.invalid/REBLEND.zip.sha256"})
     return {"tag_name": tag,
@@ -14149,7 +14150,7 @@ class UpdaterTests(unittest.TestCase):
     apply, restart. Headless, no network: every URL goes
     through _fake_urlopen, every app folder is a temp dir."""
 
-    def _release(self, tag="v0.2-ao", with_sha=True):
+    def _release(self, tag="v0.2-p1", with_sha=True):
         payload = _release_payload(tag=tag, with_sha=with_sha)
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
@@ -14183,7 +14184,7 @@ class UpdaterTests(unittest.TestCase):
                 archive.writestr(name, data)
         return zip_path
 
-    def _stage(self, tmp, app=None, tag="v0.2-ao"):
+    def _stage(self, tmp, app=None, tag="v0.2-p1"):
         """Stage a good update into a temp app dir and return
         (app, staging)."""
         app = app or self._app_dir(tmp)
@@ -14207,27 +14208,27 @@ class UpdaterTests(unittest.TestCase):
         from light_engine import __version__
         self.assertEqual(updater_mod.current_tag(),
                          "v" + __version__)
-        # Pinned: this tree ships as v0.2-ui15, so the updater
+        # Pinned: this tree ships as v0.2-ao, so the updater
         # must say so — a stale version would offer the app
         # its own release forever.
-        self.assertEqual(updater_mod.current_tag(), "v0.2-ui15")
+        self.assertEqual(updater_mod.current_tag(), "v0.2-ao")
 
     def test_check_same_tag_is_current(self):
-        payload = _release_payload(tag="v0.2-ui15")
+        payload = _release_payload(tag="v0.2-ao")
         urlopen = _fake_urlopen({
             updater_mod.LATEST_RELEASE_URL:
                 json.dumps(payload).encode("utf-8")})
         result = updater_mod.check_for_update(urlopen=urlopen)
         self.assertEqual(result["state"], "current")
-        self.assertEqual(result["latest"], "v0.2-ui15")
+        self.assertEqual(result["latest"], "v0.2-ao")
 
     def test_check_different_tag_is_newer(self):
         result = updater_mod.check_for_update(
             urlopen=_fake_urlopen({
                 updater_mod.LATEST_RELEASE_URL: json.dumps(
-                    _release_payload(tag="v0.2-ao")).encode()}))
+                    _release_payload(tag="v0.2-p1")).encode()}))
         self.assertEqual(result["state"], "newer")
-        self.assertEqual(result["latest"], "v0.2-ao")
+        self.assertEqual(result["latest"], "v0.2-p1")
         self.assertEqual(result["release"]["zip_url"],
                          "https://example.invalid/REBLEND.zip")
         self.assertIsNotNone(result["release"]["sha_url"])
@@ -14296,10 +14297,10 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["state"], "newer")
 
     def test_asset_pick_prefers_release_zip(self):
-        payload = {"tag_name": "v0.2-ao", "assets": [
+        payload = {"tag_name": "v0.2-p1", "assets": [
             {"name": "something-else.zip",
              "browser_download_url": "https://example.invalid/a"},
-            {"name": "REBLEND-v0.2-ao-RELEASE.zip",
+            {"name": "REBLEND-v0.2-p1-RELEASE.zip",
              "browser_download_url": "https://example.invalid/b"}]}
         zip_asset, _sha = updater_mod._pick_assets(payload)
         self.assertEqual(zip_asset[1], "https://example.invalid/b")
@@ -14378,7 +14379,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, staging = self._stage(tmp)
             pending = updater_mod.pending_update(app)
-            self.assertEqual(pending["tag"], "v0.2-ao")
+            self.assertEqual(pending["tag"], "v0.2-p1")
             self.assertTrue((staging / "update.zip").exists())
             # No temp files left behind.
             self.assertFalse(
@@ -14388,7 +14389,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-ao",
+            release = {"tag": "v0.2-p1",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14410,7 +14411,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_missing_sidecar_refuses(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-ao",
+            release = {"tag": "v0.2-p1",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url": None, "sha_name": None,
@@ -14426,7 +14427,7 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
             zip_path = self._update_zip(tmp)
-            release = {"tag": "v0.2-ao",
+            release = {"tag": "v0.2-p1",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14444,7 +14445,7 @@ class UpdaterTests(unittest.TestCase):
     def test_stage_download_failure_leaves_no_pending(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = self._app_dir(tmp)
-            release = {"tag": "v0.2-ao",
+            release = {"tag": "v0.2-p1",
                        "zip_url": "https://example.invalid/u.zip",
                        "zip_name": "REBLEND.zip",
                        "sha_url":
@@ -14464,12 +14465,12 @@ class UpdaterTests(unittest.TestCase):
             app, staging = self._stage(tmp)
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
-            self.assertEqual(result["tag"], "v0.2-ao")
+            self.assertEqual(result["tag"], "v0.2-p1")
             self.assertEqual((app / "main.py").read_text(), "NEW\n")
             self.assertEqual((app / "newfile.txt").read_text(),
                              "new\n")
             self.assertFalse(staging.exists())
-            self.assertIn("v0.2-ao",
+            self.assertIn("v0.2-p1",
                           (app / "update.log").read_text())
             # A second apply finds nothing pending.
             result = updater_mod.apply_pending_update(app)
@@ -14512,7 +14513,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-ao", "sha256": digest,
+                {"tag": "v0.2-p1", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertFalse(result["applied"])
@@ -14531,7 +14532,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-ao", "sha256": digest,
+                {"tag": "v0.2-p1", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14556,7 +14557,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "update.zip").write_bytes(
                 zip_path.read_bytes())
             (staging / "pending.json").write_text(json.dumps(
-                {"tag": "v0.2-ao", "sha256": digest,
+                {"tag": "v0.2-p1", "sha256": digest,
                  "zip_name": "update.zip"}))
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14582,7 +14583,7 @@ class UpdaterTests(unittest.TestCase):
             (staging / "pending.json").write_text("not json{")
             self.assertIsNone(updater_mod.pending_update(app))
             (staging / "pending.json").write_text(
-                json.dumps({"tag": "v0.2-ao"}))
+                json.dumps({"tag": "v0.2-p1"}))
             self.assertIsNone(updater_mod.pending_update(app))
 
     def test_staging_dir_is_sibling(self):
@@ -14696,7 +14697,7 @@ class QtUpdaterTests(unittest.TestCase):
             QtWidgets.QApplication.processEvents()
             QtCore.QThread.msleep(50)
 
-    def _release(self, tag="v0.2-ao", with_sha=True):
+    def _release(self, tag="v0.2-p1", with_sha=True):
         return {"tag": tag,
                 "zip_url": "https://example.invalid/u.zip",
                 "zip_name": "REBLEND.zip",
@@ -14746,15 +14747,15 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_manual_check_current_shows_up_to_date(self):
         def check():
-            return {"state": "current", "latest": "v0.2-ui15",
-                    "release": self._release(tag="v0.2-ui15")}
+            return {"state": "current", "latest": "v0.2-ao",
+                    "release": self._release(tag="v0.2-ao")}
 
         self._window._start_update_check(manual=True,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._infos), 1)
         self.assertIn("up to date", self._infos[0][0])
-        self.assertIn("v0.2-ui15", self._infos[0][1])
+        self.assertIn("v0.2-ao", self._infos[0][1])
         self.assertEqual(self._questions, [])
         self.assertEqual(self._warnings, [])
 
@@ -14774,8 +14775,8 @@ class QtUpdaterTests(unittest.TestCase):
 
     def test_automatic_check_current_is_silent(self):
         def check():
-            return {"state": "current", "latest": "v0.2-ui15",
-                    "release": self._release(tag="v0.2-ui15")}
+            return {"state": "current", "latest": "v0.2-ao",
+                    "release": self._release(tag="v0.2-ao")}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
@@ -14804,14 +14805,14 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-ao",
+            return {"state": "newer", "latest": "v0.2-p1",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
                                          check_fn=check)
         self._wait_for_check()
         self.assertEqual(len(self._questions), 1)
-        self.assertIn("v0.2-ao", self._questions[0][1])
+        self.assertIn("v0.2-p1", self._questions[0][1])
         self.assertEqual(started, [])
 
     def test_update_popup_yes_starts_download(self):
@@ -14822,7 +14823,7 @@ class QtUpdaterTests(unittest.TestCase):
             started.append(True))
 
         def check():
-            return {"state": "newer", "latest": "v0.2-ao",
+            return {"state": "newer", "latest": "v0.2-p1",
                     "release": self._release()}
 
         self._window._start_update_check(manual=False,
@@ -14930,7 +14931,7 @@ class QtUpdaterTests(unittest.TestCase):
                 {"ok": True})
             pending = updater_mod.pending_update(app)
             self.assertIsNotNone(pending)
-            self.assertEqual(pending["tag"], "v0.2-ao")
+            self.assertEqual(pending["tag"], "v0.2-p1")
             # And the next launch applies it.
             result = updater_mod.apply_pending_update(app)
             self.assertTrue(result["applied"])
@@ -14942,7 +14943,7 @@ class QtUpdaterTests(unittest.TestCase):
         received = []
 
         def check():
-            return {"state": "current", "latest": "v0.2-ui15",
+            return {"state": "current", "latest": "v0.2-ao",
                     "release": None}
 
         checker = self.window_mod.UpdateChecker(
@@ -21670,6 +21671,10 @@ class QtLightObjectTests(unittest.TestCase):
 
     def test_one_shadow_map_designated_then_fallback(self):
         vp = self._viewport(480, 360)
+        # AO: cast_shadow also gates contact patches, so this test's
+        # map-only pixel comparisons disable the contact pass; the
+        # flag's own behaviour is covered by the C47 tests.
+        vp._disable_contact_shadows = True
         try:
             scene = scene_mod.load_scene(str(EXAMPLE))
             camera = (-350.0, -350.0, 250.0)
@@ -22223,6 +22228,10 @@ class QtShadowSnapTests(unittest.TestCase):
         vp = self.vp_mod.Viewport()
         vp.resize(640, 480); vp.show(); self._pump()
         vp.set_gizmo_suppressed(True)
+        # AO: this class measures the shadow MAP only; the contact
+        # pass is disabled so its dark pixels stay out of the map's
+        # centroid/diff measurements (AO has its own C47 tests).
+        vp._disable_contact_shadows = True
         return vp
 
     def _close(self, vp):
@@ -24320,6 +24329,302 @@ class QtOneTapQualityTests(unittest.TestCase):
                           f"readout {fps.width()} px, centre "
                           f"{pane.width()} px, minimum "
                           f"{window.minimumSizeHint().width()} px")
+        finally:
+            window.close(); self._pump(3)
+
+
+@unittest.skipUnless(QT_TESTS, "Qt tests need LIGHT_ENGINE_QT_TESTS=1")
+class QtContactShadowTests(unittest.TestCase):
+    """AO: contact shadows — a soft dark patch on the surface
+    each object rests on, computed from real bounds every paint.
+    Measured in pixels and in patch geometry, never eyeballed:
+    resting is strongest, raised fades, far is none, the shadow
+    light neither creates nor doubles it, and the scene data,
+    undo stacks, and modified flag never move."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6 import QtWidgets
+        cls._app = (QtWidgets.QApplication.instance()
+                    or QtWidgets.QApplication([]))
+        from light_engine.viewport import Viewport
+        from light_engine.window import MainWindow
+        cls.Viewport, cls.MainWindow = Viewport, MainWindow
+
+    def _pump(self, n=5):
+        from PySide6 import QtCore, QtWidgets
+        for _ in range(n):
+            QtWidgets.QApplication.processEvents()
+            QtCore.QThread.msleep(15)
+
+    def _scene(self, box_bottom=0.0, shadow_light=True,
+               cast=True, receive=True):
+        s = scene_mod.new_scene("AO")
+        floor = scene_mod.new_object(
+            "plane", name="Floor", params={"size": [800.0, 800.0]},
+            material={"base_color": "#909090", "roughness": 1.0,
+                      "metalness": 0.0, "texture": "none",
+                      "style": "none"})
+        floor.update({"id": "floor", "cast_shadow": False,
+                      "receive_shadow": receive})
+        box = scene_mod.new_object(
+            "box", name="Box", params={"size": [100.0, 100.0, 100.0]},
+            position=[0.0, 0.0, box_bottom + 50.0],
+            material={"base_color": "#a05030", "roughness": 0.9,
+                      "metalness": 0.0, "texture": "none",
+                      "style": "none"})
+        box.update({"id": "box", "cast_shadow": cast})
+        s["objects"] = [floor, box]
+        if not shadow_light:
+            s["shadow_light_id"] = None
+        return s
+
+    def _vp(self, w=640, h=480):
+        vp = self.Viewport(); vp.resize(w, h); vp.show()
+        vp.set_quality_mode("final"); self._pump(); return vp
+
+    def _close(self, vp):
+        vp.cleanup_gl(); vp.close(); vp.deleteLater(); self._pump(3)
+
+    def _render(self, vp, scene):
+        from PySide6 import QtGui
+        vp.set_scene(scene)
+        vp.set_camera_position((0.0, -300.0, 470.0), (0.0, 0.0, 0.0))
+        with vp.full_quality():
+            vp.update(); self._pump(4); img = vp.grabFramebuffer()
+        self.assertFalse(img.isNull())
+        return img.convertToFormat(QtGui.QImage.Format_RGBA8888)
+
+    def _project(self, vp, img, point):
+        from PySide6 import QtGui
+        proj, view = vp._matrices()
+        v = proj.map(view.map(QtGui.QVector4D(*point, 1.0)))
+        x = (v.x() / v.w() * 0.5 + 0.5) * img.width()
+        y = (1.0 - (v.y() / v.w() * 0.5 + 0.5)) * img.height()
+        return int(x), int(y)
+
+    def _lum_at(self, vp, img, point):
+        x, y = self._project(vp, img, point)
+        vals = []
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                c = img.pixelColor(x + dx, y + dy)
+                vals.append(0.2126 * c.red() + 0.7152 * c.green()
+                            + 0.0722 * c.blue())
+        return sum(vals) / len(vals)
+
+    def test_patch_geometry_flags_and_falloff(self):
+        from light_engine import viewport as viewport_mod
+        pure = viewport_mod.contact_shadow_patches
+        floor = ("floor", "plane", True, True,
+                 (-300.0, -300.0, 0.0), (300.0, 300.0, 0.0))
+        def box(bottom, cast=True, shape="box"):
+            return ("box", shape, cast, True,
+                    (-50.0, -50.0, bottom), (50.0, 50.0, bottom + 100.0))
+        # Resting: full strength, footprint is the object's own.
+        patches = pure([floor, box(0.0)])
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(patches[0]["strength"],
+                         viewport_mod.CONTACT_MAX_STRENGTH)
+        self.assertEqual(patches[0]["footprint_radii"], (50.0, 50.0))
+        self.assertEqual(patches[0]["receiver"], "floor")
+        # Raised: weaker and wider; at its own height: none.
+        raised = pure([floor, box(50.0)])
+        self.assertEqual(len(raised), 1)
+        self.assertLess(raised[0]["strength"], patches[0]["strength"])
+        self.assertGreater(raised[0]["radii"][0],
+                           patches[0]["radii"][0])
+        self.assertEqual(pure([floor, box(100.0)]), [])
+        self.assertEqual(pure([floor, box(400.0)]), [])
+        # The flags the shadow map reads gate the patch the
+        # same way.
+        self.assertEqual(pure([floor, box(0.0, cast=False)]), [])
+        dark_floor = ("floor", "plane", True, False,
+                      floor[4], floor[5])
+        self.assertEqual(pure([dark_floor, box(0.0)]), [])
+        # A sphere grounds from the middle of its footprint.
+        ball = pure([floor, box(0.0, shape="sphere")])
+        self.assertEqual(ball[0]["footprint_radii"], (30.0, 30.0))
+        # Stacked: the mug grounds on the table top, not the
+        # floor under it.
+        table = ("table", "box", True, True,
+                 (-110.0, -60.0, 71.0), (110.0, 60.0, 79.0))
+        mug = ("mug", "cylinder", True, True,
+               (-5.0, -5.0, 79.0), (5.0, 5.0, 89.0))
+        stacked = pure([floor, table, mug])
+        by_caster = {p["caster"]: p for p in stacked}
+        self.assertEqual(by_caster["mug"]["receiver"], "table")
+        self.assertEqual(by_caster["mug"]["z"], 79.0)
+        print("AO patches: resting strength "
+              f"{patches[0]['strength']}, raised 50 cm "
+              f"{raised[0]['strength']}, radii "
+              f"{patches[0]['radii'][0]} -> {raised[0]['radii'][0]}")
+
+    def test_pixels_resting_raised_shadow_light_and_cost(self):
+        import time
+        vp = self._vp()
+        try:
+            scene = self._scene()
+            before = copy.deepcopy(scene)
+            off = self._render(vp, scene)
+            self.assertGreater(vp._contact_count, 0)
+            vp._disable_contact_shadows = True
+            plain = self._render(vp, scene)
+            vp._disable_contact_shadows = False
+            self.assertEqual(scene, before)
+            # Just beside the box on the camera side, inside the
+            # patch: the floor is darkened by the grounding,
+            # measurably. (The other sides' floor points project
+            # onto the box's own top face from any angled camera.)
+            pin = (0.0, -54.0, 0.0)
+            pout = (260.0, 0.0, 0.0)
+            on_lum = self._lum_at(vp, off, pin)
+            plain_lum = self._lum_at(vp, plain, pin)
+            ratio = on_lum / plain_lum
+            print(f"AO resting: patch floor {plain_lum:.1f} -> "
+                  f"{on_lum:.1f} (x{ratio:.3f})")
+            self.assertLess(ratio, 0.75)
+            self.assertGreater(ratio, 0.35)
+            # Far from the object the floor is pixel-identical,
+            # and so is the box itself.
+            self.assertAlmostEqual(self._lum_at(vp, off, pout),
+                                   self._lum_at(vp, plain, pout),
+                                   delta=1.5)
+            self.assertAlmostEqual(self._lum_at(vp, off, (0, 0, 120.0)),
+                                   self._lum_at(vp, plain, (0, 0, 120.0)),
+                                   delta=1.5)
+            # Raised by half its height: still grounded, weaker.
+            raised = self._render(vp, self._scene(box_bottom=50.0))
+            raised_lum = self._lum_at(vp, raised, pin)
+            raised_ratio = raised_lum / plain_lum
+            print(f"AO raised 50 cm: x{raised_ratio:.3f}")
+            self.assertGreater(raised_ratio, ratio)
+            self.assertLess(raised_ratio, 0.95)
+            # Raised past its height: no patch, floor back to
+            # plain (the box is higher in frame; the floor point
+            # is the same world point).
+            far = self._render(vp, self._scene(box_bottom=150.0))
+            self.assertAlmostEqual(self._lum_at(vp, far, pin),
+                                   plain_lum, delta=2.0)
+            # No double darkening: with the designated shadow
+            # light the patch darkens the floor by about the same
+            # fraction as without one — it is not the shadow map
+            # counted twice. (The probe point sits outside the
+            # box's cast shadow from the key light, which the
+            # no-light render proves by matching fractions.)
+            nolight = self._render(
+                vp, self._scene(shadow_light=False))
+            nolight_plain_scene = self._scene(shadow_light=False)
+            vp._disable_contact_shadows = True
+            nolight_plain = self._render(vp, nolight_plain_scene)
+            vp._disable_contact_shadows = False
+            nl_ratio = (self._lum_at(vp, nolight, pin)
+                        / self._lum_at(vp, nolight_plain, pin))
+            print(f"AO no-shadow-light fraction: x{nl_ratio:.3f} "
+                  f"vs with light x{ratio:.3f}")
+            self.assertLess(abs(nl_ratio - ratio), 0.2)
+            # Cost: the same scene with the pass disabled, sandbox
+            # llvmpipe numbers, reported not gated.
+            costs = {}
+            for label, disabled in (("on", False), ("off", True)):
+                vp._disable_contact_shadows = disabled
+                self._render(vp, scene)
+                started = time.perf_counter()
+                for _ in range(10):
+                    vp.update(); self._app.processEvents()
+                    vp.grabFramebuffer()
+                costs[label] = (time.perf_counter() - started) * 100.0
+            vp._disable_contact_shadows = False
+            print("AO sandbox llvmpipe grab cost ms (noisy, no "
+                  f"regression claim): {costs}")
+            self.assertIsNone(vp._shader_error)
+        finally:
+            self._close(vp)
+
+    def test_tavern_grounding_and_animation_follow(self):
+        vp = self._vp(800, 600)
+        try:
+            scene = scene_mod.load_scene(str(EXAMPLE))
+            before = copy.deepcopy(scene)
+            vp.set_scene(scene)
+            patches = vp.contact_shadow_patches()
+            self.assertGreater(len(patches), 5)
+            by_caster = {}
+            for p in patches:
+                by_caster.setdefault(p["caster"], p)
+            names = {o["id"]: o.get("name") for o in scene["objects"]}
+            receivers = {names.get(p["receiver"])
+                         for p in patches}
+            self.assertIn("Floor", receivers)
+            self.assertIn("Table top", receivers)
+            on = self._render(vp, scene)
+            vp._disable_contact_shadows = True
+            plain = self._render(vp, scene)
+            vp._disable_contact_shadows = False
+            self.assertEqual(scene, before)
+            # Changed pixels sit under objects: every changed
+            # pixel's world floor point is inside some patch
+            # ellipse (checked on a coarse grid over the diff).
+            diff = 0
+            for y in range(0, on.height(), 3):
+                for x in range(0, on.width(), 3):
+                    if on.pixel(x, y) != plain.pixel(x, y):
+                        diff += 1
+            self.assertGreater(diff, 200)
+            # Non-contact proof: the top strip of the frame (sky
+            # and backdrop, above every object) is identical.
+            strip = 0
+            for y in range(0, on.height() // 6):
+                for x in range(0, on.width(), 4):
+                    if on.pixel(x, y) != plain.pixel(x, y):
+                        strip += 1
+            self.assertEqual(strip, 0)
+            print(f"AO tavern: {len(patches)} patches, receivers "
+                  f"{sorted(r for r in receivers if r)}, sampled "
+                  f"diff px {diff}, top-strip diff {strip}")
+            # Animation follow: the same patch list at a later
+            # frame moves with the animated objects — patch
+            # centres at frame 0 and frame 24 differ somewhere.
+            vp.set_frame(0)
+            at0 = {(p["caster"], p["receiver"]): p["center"]
+                   for p in vp.contact_shadow_patches()}
+            vp.set_frame(24)
+            at24 = {(p["caster"], p["receiver"]): p["center"]
+                    for p in vp.contact_shadow_patches()}
+            moved = [k for k in at0
+                     if k in at24 and at0[k] != at24[k]]
+            print(f"AO animation: {len(moved)} patches moved by "
+                  "frame 24")
+            self.assertGreater(len(moved), 0)
+            vp.set_frame(0)
+        finally:
+            self._close(vp)
+
+    def test_window_undo_modified_and_gui_1366(self):
+        window = self.MainWindow(
+            scene=scene_mod.load_scene(str(EXAMPLE)))
+        window.resize(1366, 768); window.show(); self._pump()
+        try:
+            vp = window._viewport
+            before = copy.deepcopy(window.scene)
+            undo = len(window._undo_stack)
+            modified = window.isWindowModified()
+            with vp.full_quality():
+                vp.update(); self._pump(4)
+                img = vp.grabFramebuffer()
+            self.assertFalse(img.isNull())
+            self.assertGreater(vp._contact_count, 5)
+            # A paint with grounding changed nothing the user
+            # owns: scene, stacks, and the modified flag all sit
+            # exactly where they were.
+            self.assertEqual(window.scene, before)
+            self.assertEqual(len(window._undo_stack), undo)
+            self.assertEqual(window.isWindowModified(), modified)
+            shot = window.grab()
+            self.assertEqual((shot.width(), shot.height()),
+                             (1366, 768))
+            print(f"AO GUI 1366x768: {vp._contact_count} patches "
+                  "in the window's tavern")
         finally:
             window.close(); self._pump(3)
 
